@@ -48,7 +48,7 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.5rem;
+        padding-top: 1.15rem;
         padding-bottom: 2.5rem;
     }
     div[data-testid="stMetric"] {
@@ -85,32 +85,33 @@ st.markdown(
     .app-header {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        margin-bottom: 0.75rem;
-        padding-bottom: 0.65rem;
+        gap: 3px;
+        margin-bottom: 0.55rem;
+        padding-bottom: 0.5rem;
         border-bottom: 1px solid #e2e8f0;
     }
     .app-header-row {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 10px;
+        gap: 8px;
     }
     .app-title {
-        margin: 0;
-        font-size: 1.48rem;
+        margin: 0 !important;
+        padding: 0 !important;
+        font-size: 1.12rem !important;
         font-weight: 700;
-        letter-spacing: -0.015em;
+        letter-spacing: -0.01em;
         color: #0f172a;
-        line-height: 1.3;
+        line-height: 1.25 !important;
     }
     .author-badge {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 3px 10px;
+        padding: 2px 9px;
         border-radius: 999px;
-        font-size: 0.78rem;
+        font-size: 0.72rem;
         font-weight: 600;
         color: #92400e;
         background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
@@ -119,17 +120,17 @@ st.markdown(
         letter-spacing: 0.02em;
     }
     .author-badge-dot {
-        width: 6px;
-        height: 6px;
+        width: 5px;
+        height: 5px;
         border-radius: 50%;
         background: #f59e0b;
         display: inline-block;
     }
     .app-subtitle {
-        margin: 0;
-        font-size: 0.84rem;
+        margin: 0 !important;
+        font-size: 0.78rem;
         color: #64748b;
-        line-height: 1.45;
+        line-height: 1.4;
     }
     </style>
     """,
@@ -1591,7 +1592,7 @@ st.markdown(
     """
     <div class="app-header">
       <div class="app-header-row">
-        <h1 class="app-title">📈 全球股票 / ETF 组合实时回测看板</h1>
+        <div class="app-title">📈 全球股票 / ETF 组合实时回测看板</div>
         <span class="author-badge"><span class="author-badge-dot"></span>by 功德+1</span>
       </div>
       <p class="app-subtitle">实时拉取 Yahoo Finance 复权历史行情（含股息再投资），自由组合任意标的并与大盘基准对比。</p>
