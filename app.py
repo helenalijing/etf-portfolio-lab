@@ -128,9 +128,9 @@ st.markdown(
     }
     .app-subtitle {
         margin: 0 !important;
-        font-size: 0.84rem;
+        font-size: 0.74rem;
         color: #64748b;
-        line-height: 1.45;
+        line-height: 1.4;
     }
     div[data-testid="stAlert"] {
         padding: 0.55rem 0.9rem !important;
@@ -664,6 +664,8 @@ def render_keyboard_zoom_chart(
     height: int = 510,
     chart_id: str = "equity_chart",
     common_real_marker: Dict[str, object] = None,
+    rebase_on_zoom: bool = False,
+    rebase_base: float = 10000.0,
 ) -> None:
     """
     渲染支持股票软件级键盘缩放的 Plotly 走势图：
@@ -671,7 +673,7 @@ def render_keyboard_zoom_chart(
     - ↓ 缩小（向外扩展时间窗口，直至全区间）
     - ← / → 左右平移时间窗口
     - R / Esc 一键恢复全区间
-    - 同时支持鼠标滚轮缩放、顶部快捷时间按钮及共同上市日坐标标注
+    - 缩放时若开启 rebase_on_zoom，则自动以当前可见区间起点为共同起点重新归一化对比
     """
     traces_json = json.dumps(traces, ensure_ascii=False)
     marker_json = json.dumps(common_real_marker or {}, ensure_ascii=False)
@@ -683,6 +685,8 @@ def render_keyboard_zoom_chart(
             "ySuffix": y_suffix,
             "useLog": use_log_scale,
             "height": height - 48,
+            "rebaseOnZoom": rebase_on_zoom,
+            "rebaseBase": float(rebase_base),
         },
         ensure_ascii=False,
     )
@@ -704,17 +708,35 @@ def render_keyboard_zoom_chart(
         .toolbar {{
           display: flex;
           align-items: center;
-          justify-content: flex-end;
+          justify-content: space-between;
           flex-wrap: wrap;
           gap: 8px;
           padding: 2px 6px 6px 6px;
           font-size: 12px;
           color: #475569;
         }}
+        .toolbar-left {{
+          display: flex;
+          align-items: center;
+          min-height: 22px;
+        }}
+        .rebase-badge {{
+          display: none;
+          align-items: center;
+          gap: 4px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: #eff6ff;
+          border: 1px solid #bfdbfe;
+          color: #1d4ed8;
+          font-size: 11px;
+          font-weight: 600;
+        }}
         .btn-group {{
           display: flex;
           align-items: center;
           gap: 4px;
+          margin-left: auto;
         }}
         .zbtn {{
           border: 1px solid #cbd5e1;
@@ -741,6 +763,9 @@ def render_keyboard_zoom_chart(
     </head>
     <body>
       <div class="toolbar">
+        <div class="toolbar-left">
+          <span id="rebase-badge" class="rebase-badge"></span>
+        </div>
         <div class="btn-group">
           <button class="zbtn" id="btn-in" title="放大 (↑)">＋ 放大</button>
           <button class="zbtn" id="btn-out" title="缩小 (↓)">－ 缩小</button>
@@ -755,6 +780,11 @@ def render_keyboard_zoom_chart(
           const cfg = {config_json};
           const marker = {marker_json};
           const gd = document.getElementById('plot-container');
+
+          // 备份每条曲线的原始 Y 值，便于缩放时按区间起点同一起点归一化
+          const origYs = traces.map(tr => tr.y.slice());
+          let currentYs = traces.map(tr => tr.y.slice());
+          let isInternalUpdate = false;
 
           // 提取全部有效时间戳范围
           let fullMin = Infinity;
@@ -849,14 +879,38 @@ def render_keyboard_zoom_chart(
           let curEnd = fullMax;
           const MIN_SPAN = 1000 * 60 * 60 * 24 * 35; // 最小缩放至约 5 周
 
-          function computeVisibleYRange(startMs, endMs) {{
+          function computeRebasedYs(startMs) {{
+            if (!cfg.rebaseOnZoom) return origYs;
+            return origYs.map((ys, t) => {{
+              const xs = parsedX[t];
+              let baseVal = null;
+              for (let i = 0; i < xs.length; i++) {{
+                if (xs[i] >= startMs) {{
+                  const v = ys[i];
+                  if (v !== null && v !== undefined && isFinite(v) && v > 0) {{
+                    baseVal = v;
+                    break;
+                  }}
+                }}
+              }}
+              if (!baseVal) return ys.slice();
+              return ys.map(v =>
+                (v !== null && v !== undefined && isFinite(v))
+                  ? Number(((v / baseVal) * cfg.rebaseBase).toFixed(2))
+                  : null
+              );
+            }});
+          }}
+
+          function computeVisibleYRange(startMs, endMs, ysList) {{
             let yMin = Infinity;
             let yMax = -Infinity;
-            for (let t = 0; t < traces.length; t++) {{
-              const tr = traces[t];
+            const liveTraces = (gd && gd.data) ? gd.data : traces;
+            for (let t = 0; t < liveTraces.length; t++) {{
+              const tr = liveTraces[t];
               if (tr.visible === 'legendonly' || tr.visible === false) continue;
               const xs = parsedX[t];
-              const ys = tr.y;
+              const ys = ysList[t];
               for (let i = 0; i < xs.length; i++) {{
                 if (xs[i] >= startMs && xs[i] <= endMs) {{
                   const v = ys[i];
@@ -880,19 +934,50 @@ def render_keyboard_zoom_chart(
             }}
           }}
 
-          function applyRange(newStart, newEnd) {{
+          function updateChartForRange(newStart, newEnd, shouldSetXRange) {{
             curStart = Math.max(fullMin, Math.min(newStart, fullMax - MIN_SPAN));
             curEnd = Math.min(fullMax, Math.max(newEnd, curStart + MIN_SPAN));
-            const yRange = computeVisibleYRange(curStart, curEnd);
-            const update = {{
-              'xaxis.range': [new Date(curStart).toISOString().slice(0, 10), new Date(curEnd).toISOString().slice(0, 10)],
-              'xaxis.autorange': false
-            }};
+
+            const isZoomedLeft = cfg.rebaseOnZoom && (curStart > fullMin + 86400000 * 2);
+            currentYs = isZoomedLeft ? computeRebasedYs(curStart) : origYs;
+
+            const badgeEl = document.getElementById('rebase-badge');
+            if (badgeEl) {{
+              if (isZoomedLeft) {{
+                const startStr = new Date(curStart).toISOString().slice(0, 10);
+                badgeEl.textContent =
+                  '区间同起点：' + startStr + ' 起同按 ' + cfg.yPrefix + Math.round(cfg.rebaseBase).toLocaleString() + ' 计算';
+                badgeEl.style.display = 'inline-flex';
+              }} else {{
+                badgeEl.style.display = 'none';
+              }}
+            }}
+
+            const yRange = computeVisibleYRange(curStart, curEnd, currentYs);
+            const update = {{}};
+            if (shouldSetXRange) {{
+              update['xaxis.range'] = [
+                new Date(curStart).toISOString().slice(0, 10),
+                new Date(curEnd).toISOString().slice(0, 10)
+              ];
+              update['xaxis.autorange'] = false;
+            }}
             if (yRange) {{
               update['yaxis.range'] = yRange;
               update['yaxis.autorange'] = false;
             }}
-            Plotly.relayout(gd, update);
+
+            isInternalUpdate = true;
+            const task = cfg.rebaseOnZoom
+              ? Plotly.restyle(gd, {{ y: currentYs }}).then(() => Plotly.relayout(gd, update))
+              : Plotly.relayout(gd, update);
+            Promise.resolve(task).finally(() => {{
+              setTimeout(() => {{ isInternalUpdate = false; }}, 0);
+            }});
+          }}
+
+          function applyRange(newStart, newEnd) {{
+            updateChartForRange(newStart, newEnd, true);
           }}
 
           function zoomIn() {{
@@ -991,24 +1076,17 @@ def render_keyboard_zoom_chart(
             modeBarButtonsToRemove: ['lasso2d', 'select2d']
           }});
 
-          // 同步手动拖拽/滚轮缩放后的当前区间，并自动适配纵轴
+          // 同步手动拖拽/滚轮/快捷按钮缩放后的区间，并自动按区间起点归一化与适配纵轴
           gd.on('plotly_relayout', function(ev) {{
+            if (isInternalUpdate) return;
             if (ev['xaxis.autorange'] === true) {{
-              curStart = fullMin;
-              curEnd = fullMax;
-              const yr = computeVisibleYRange(curStart, curEnd);
-              if (yr) Plotly.relayout(gd, {{ 'yaxis.range': yr, 'yaxis.autorange': false }});
+              updateChartForRange(fullMin, fullMax, false);
               return;
             }}
             const r0 = ev['xaxis.range[0]'] || (ev['xaxis.range'] && ev['xaxis.range'][0]);
             const r1 = ev['xaxis.range[1]'] || (ev['xaxis.range'] && ev['xaxis.range'][1]);
             if (r0 && r1) {{
-              curStart = new Date(r0).getTime();
-              curEnd = new Date(r1).getTime();
-              if (!ev['yaxis.range'] && !ev['yaxis.range[0]']) {{
-                const yr = computeVisibleYRange(curStart, curEnd);
-                if (yr) Plotly.relayout(gd, {{ 'yaxis.range': yr, 'yaxis.autorange': false }});
-              }}
+              updateChartForRange(new Date(r0).getTime(), new Date(r1).getTime(), false);
             }}
           }});
 
@@ -1186,11 +1264,17 @@ def run_portfolio_backtest(
         df_px = prices_raw[all_tickers].resample("W-FRI").last()
         periods_per_year = 52.0
     else:
-        df_px = prices_raw[all_tickers].ffill()
+        df_px = prices_raw[all_tickers].copy()
         periods_per_year = 252.0
 
-    # 计算单期收益率
-    rets = df_px.pct_change()
+    # 仅对各标的“上市之后”的休市/节假日做前向填充；上市前严格保持 NaN，避免跨市场休市误触发基准替代
+    for col in all_tickers:
+        first_px_idx = df_px[col].first_valid_index()
+        if first_px_idx is not None:
+            df_px.loc[first_px_idx:, col] = df_px.loc[first_px_idx:, col].ffill()
+
+    # 计算单期收益率（fill_method=None 兼容 Pandas 2.x/3.x，不跨上市前填充）
+    rets = df_px.pct_change(fill_method=None)
 
     # 按用户选定的起止日期切片
     rets = rets.loc[
@@ -1211,7 +1295,7 @@ def run_portfolio_backtest(
         else:
             first_valid_dates[t] = "无数据"
 
-    # 2. 处理缺失历史（成立前对齐方式）
+    # 2. 处理缺失历史（成立前对齐方式：严格只替换未上市的单个标的，已上市标的保留自身真实收益）
     primary_bench = benchmarks[0] if benchmarks else None
     proxy_notes: List[str] = []
 
@@ -1221,14 +1305,21 @@ def run_portfolio_backtest(
         for t in all_tickers:
             if t == primary_bench:
                 continue
-            missing_mask = rets[t].isna()
-            if missing_mask.any():
-                missing_count = int(missing_mask.sum())
-                rets.loc[missing_mask, t] = rets.loc[missing_mask, primary_bench]
+            first_real = port_first_ts.get(t) if t in port_tickers else rets[t].first_valid_index()
+            if first_real is not None:
+                pre_launch_mask = (rets.index < first_real) & rets[t].isna()
+            else:
+                pre_launch_mask = rets[t].isna()
+
+            if pre_launch_mask.any():
+                missing_count = int(pre_launch_mask.sum())
+                rets.loc[pre_launch_mask, t] = rets.loc[pre_launch_mask, primary_bench]
                 if t in port_tickers:
                     proxy_notes.append(
-                        f"**{t}** 在上市前共 {missing_count} 期由基准 **{primary_bench}** 替代"
+                        f"仅 **{t}**（占 **{port_weights[t]*100:.1f}%** 仓位）在 `{first_valid_dates[t]}` 上市前共 {missing_count} 期由 **{primary_bench}** 替代"
                     )
+            # 上市后极个别缺失以 0% 兜底，绝不替换为基准
+            rets[t] = rets[t].fillna(0.0)
     else:
         # 严格共同上市日对齐：仅保留所有选中标的均有数据的日期
         rets = rets.dropna(subset=all_tickers).copy()
@@ -1680,7 +1771,7 @@ info_msg = (
     + f" | **调仓方式：** {rebal_label} | **当前仓位：** {weight_summary}"
 )
 if res["proxy_notes"]:
-    info_msg += "\n\n**成立前替代说明：** " + "；".join(res["proxy_notes"]) + "。"
+    info_msg += "\n\n**成立前替代说明：** " + "；".join(res["proxy_notes"]) + "（其余已上市标的均严格按自身真实走势计算）。"
 st.info(info_msg)
 
 # 构造走势图上的“共同上市日”坐标标注配置
@@ -1769,11 +1860,88 @@ with tab_eq:
                 "line": {
                     "color": bench_colors[idx % len(bench_colors)],
                     "width": 2.0,
-                    "dash": "dash" if idx == 0 else "solid",
+                    "dash": "solid",
                 },
                 "hovertemplate": f"<b>{b}</b>: $%{{y:,.0f}}<extra></extra>",
             }
         )
+
+    # 可选叠加单只标的
+    if show_constituents:
+        for idx, t in enumerate(valid_port_weights.keys()):
+            if t in valid_benchmarks:
+                continue
+            eq_traces.append(
+                {
+                    "type": "scatter",
+                    "mode": "lines",
+                    "name": t,
+                    "x": x_dates,
+                    "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df[t]],
+                    "line": {"color": PALETTE[(idx + 3) % len(PALETTE)], "width": 1.4},
+                    "opacity": 0.82,
+                    "hovertemplate": f"<b>{t}</b>: $%{{y:,.0f}}<extra></extra>",
+                }
+            )
+
+    render_keyboard_zoom_chart(
+        traces=eq_traces,
+        y_title="资产总值 ($)",
+        y_prefix="$",
+        y_suffix="",
+        use_log_scale=use_log_scale,
+        height=520,
+        chart_id="equity_chart",
+        common_real_marker=common_real_marker,
+        rebase_on_zoom=True,
+        rebase_base=float(initial_capital),
+    )
+
+# --- Tab 2: 动态回撤曲线 ---
+with tab_dd:
+    dd_df = res["drawdown_df"]
+    x_dd_dates = [d.strftime("%Y-%m-%d") for d in dd_df.index]
+    dd_traces: List[Dict[str, object]] = [
+        {
+            "type": "scatter",
+            "mode": "lines",
+            "name": "自定义组合",
+            "x": x_dd_dates,
+            "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df["自定义组合"]],
+            "fill": "tozeroy",
+            "fillcolor": "rgba(30, 58, 138, 0.12)",
+            "line": {"color": "#1e3a8a", "width": 2.4},
+            "hovertemplate": "<b>自定义组合</b>: %{y:.2f}%<extra></extra>",
+        }
+    ]
+    for idx, b in enumerate(valid_benchmarks):
+        dd_traces.append(
+            {
+                "type": "scatter",
+                "mode": "lines",
+                "name": f"基准: {b}",
+                "x": x_dd_dates,
+                "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df[b]],
+                "line": {
+                    "color": bench_colors[idx % len(bench_colors)],
+                    "width": 1.8,
+                    "dash": "solid",
+                },
+                "hovertemplate": f"<b>{b}</b>: %{{y:.2f}}%<extra></extra>",
+            }
+        )
+
+    render_keyboard_zoom_chart(
+        traces=dd_traces,
+        y_title="回撤幅度 (%)",
+        y_prefix="",
+        y_suffix="%",
+        use_log_scale=False,
+        height=460,
+        chart_id="drawdown_chart",
+        common_real_marker=common_real_marker,
+        rebase_on_zoom=False,
+    )
 
     # 可选叠加单只标的
     if show_constituents:
