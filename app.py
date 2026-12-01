@@ -54,12 +54,24 @@ st.markdown(
         background-color: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
-        padding: 14px 16px;
+        padding: 12px 12px;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
-    div[data-testid="stMetricValue"] {
+    div[data-testid="stMetricLabel"] {
+        font-size: 0.82rem !important;
+    }
+    div[data-testid="stMetricValue"],
+    div[data-testid="stMetricValue"] > div {
         font-variant-numeric: tabular-nums;
         font-weight: 700;
+        font-size: clamp(1.15rem, 1.65vw, 1.55rem) !important;
+        line-height: 1.25 !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+    }
+    div[data-testid="stMetricDelta"] {
+        font-size: 0.78rem !important;
     }
     .stTabs [data-baseweb="tab-list"] {
         gap: 8px;
@@ -483,24 +495,12 @@ def render_keyboard_zoom_chart(
         .toolbar {{
           display: flex;
           align-items: center;
-          justify-content: space-between;
+          justify-content: flex-end;
           flex-wrap: wrap;
           gap: 8px;
-          padding: 4px 6px 6px 6px;
+          padding: 2px 6px 6px 6px;
           font-size: 12px;
           color: #475569;
-        }}
-        .hint kbd {{
-          display: inline-block;
-          padding: 1px 6px;
-          font-size: 11px;
-          font-weight: 600;
-          color: #1e293b;
-          background: #f1f5f9;
-          border: 1px solid #cbd5e1;
-          border-radius: 4px;
-          box-shadow: 0 1px 0 #cbd5e1;
-          margin: 0 2px;
         }}
         .btn-group {{
           display: flex;
@@ -532,9 +532,6 @@ def render_keyboard_zoom_chart(
     </head>
     <body>
       <div class="toolbar">
-        <div class="hint">
-          ⌨️ 股票软件快捷键：<kbd>↑</kbd> 放大 <kbd>↓</kbd> 缩小 <kbd>←</kbd><kbd>→</kbd> 平移 <kbd>R</kbd> 重置（支持鼠标滚轮缩放）
-        </div>
         <div class="btn-group">
           <button class="zbtn" id="btn-in" title="放大 (↑)">＋ 放大</button>
           <button class="zbtn" id="btn-out" title="缩小 (↓)">－ 缩小</button>
@@ -658,11 +655,21 @@ def render_keyboard_zoom_chart(
             height: cfg.height,
             hovermode: 'x unified',
             template: 'plotly_white',
-            margin: {{ l: 58, r: 16, t: 36, b: 28 }},
-            legend: {{ orientation: 'h', yanchor: 'bottom', y: 1.03, xanchor: 'left', x: 0 }},
+            margin: {{ l: 82, r: 16, t: 82, b: 30 }},
+            legend: {{
+              orientation: 'h',
+              yanchor: 'bottom',
+              y: 1.14,
+              xanchor: 'left',
+              x: 0
+            }},
             xaxis: {{
               type: 'date',
               rangeselector: {{
+                y: 1.02,
+                yanchor: 'bottom',
+                x: 0,
+                xanchor: 'left',
                 buttons: [
                   {{ count: 6, label: '6M', step: 'month', stepmode: 'backward' }},
                   {{ count: 1, label: '1Y', step: 'year', stepmode: 'backward' }},
@@ -677,7 +684,12 @@ def render_keyboard_zoom_chart(
               }}
             }},
             yaxis: {{
-              title: cfg.yTitle,
+              title: {{
+                text: cfg.yTitle,
+                standoff: 14,
+                font: {{ size: 12, color: '#475569' }}
+              }},
+              automargin: true,
               type: cfg.useLog ? 'log' : 'linear',
               tickprefix: cfg.yPrefix,
               ticksuffix: cfg.ySuffix,
