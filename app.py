@@ -48,7 +48,7 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.15rem;
+        padding-top: 3.6rem;
         padding-bottom: 2.5rem;
     }
     div[data-testid="stMetric"] {
@@ -85,33 +85,33 @@ st.markdown(
     .app-header {
         display: flex;
         flex-direction: column;
-        gap: 3px;
-        margin-bottom: 0.55rem;
-        padding-bottom: 0.5rem;
+        gap: 4px;
+        margin-bottom: 0.65rem;
+        padding-bottom: 0.55rem;
         border-bottom: 1px solid #e2e8f0;
     }
     .app-header-row {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 10px;
     }
     .app-title {
         margin: 0 !important;
         padding: 0 !important;
-        font-size: 1.12rem !important;
+        font-size: 1.38rem !important;
         font-weight: 700;
-        letter-spacing: -0.01em;
+        letter-spacing: -0.015em;
         color: #0f172a;
-        line-height: 1.25 !important;
+        line-height: 1.3 !important;
     }
     .author-badge {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 2px 9px;
+        padding: 3px 10px;
         border-radius: 999px;
-        font-size: 0.72rem;
+        font-size: 0.76rem;
         font-weight: 600;
         color: #92400e;
         background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
@@ -128,9 +128,9 @@ st.markdown(
     }
     .app-subtitle {
         margin: 0 !important;
-        font-size: 0.78rem;
+        font-size: 0.84rem;
         color: #64748b;
-        line-height: 1.4;
+        line-height: 1.45;
     }
     </style>
     """,
