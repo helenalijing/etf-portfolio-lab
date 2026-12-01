@@ -456,6 +456,7 @@ def render_keyboard_zoom_chart(
     use_log_scale: bool = False,
     height: int = 510,
     chart_id: str = "equity_chart",
+    common_real_marker: Dict[str, object] = None,
 ) -> None:
     """
     渲染支持股票软件级键盘缩放的 Plotly 走势图：
@@ -463,9 +464,10 @@ def render_keyboard_zoom_chart(
     - ↓ 缩小（向外扩展时间窗口，直至全区间）
     - ← / → 左右平移时间窗口
     - R / Esc 一键恢复全区间
-    - 同时支持鼠标滚轮缩放与顶部快捷时间按钮
+    - 同时支持鼠标滚轮缩放、顶部快捷时间按钮及共同上市日坐标标注
     """
     traces_json = json.dumps(traces, ensure_ascii=False)
+    marker_json = json.dumps(common_real_marker or {}, ensure_ascii=False)
     config_json = json.dumps(
         {
             "chartId": chart_id,
@@ -544,6 +546,7 @@ def render_keyboard_zoom_chart(
         (function() {{
           const traces = {traces_json};
           const cfg = {config_json};
+          const marker = {marker_json};
           const gd = document.getElementById('plot-container');
 
           // 提取全部有效时间戳范围
@@ -559,6 +562,80 @@ def render_keyboard_zoom_chart(
           if (!isFinite(fullMin) || !isFinite(fullMax) || fullMax <= fullMin) {{
             fullMin = Date.now() - 86400000 * 365;
             fullMax = Date.now();
+          }}
+
+          // 构建“共同上市日（全真实数据起点）”坐标标注线与区间底纹
+          const shapes = [];
+          const annotations = [];
+          if (marker && marker.date) {{
+            const mMs = new Date(marker.date).getTime();
+            if (isFinite(mMs) && mMs >= fullMin && mMs <= fullMax) {{
+              const ratio = (fullMax > fullMin) ? (mMs - fullMin) / (fullMax - fullMin) : 0;
+              const alignRight = ratio > 0.72;
+              const bottomAnchor = ratio < 0.08 ? 'left' : (ratio > 0.92 ? 'right' : 'center');
+
+              // 存在成立前基准替代段时，用浅暖色底纹区分左侧替代区间
+              if (marker.hasProxyBefore && mMs > fullMin) {{
+                shapes.push({{
+                  type: 'rect',
+                  xref: 'x',
+                  yref: 'paper',
+                  x0: new Date(fullMin).toISOString().slice(0, 10),
+                  x1: marker.date,
+                  y0: 0,
+                  y1: 1,
+                  fillcolor: 'rgba(245, 158, 11, 0.06)',
+                  line: {{ width: 0 }},
+                  layer: 'below'
+                }});
+              }}
+
+              // 垂直虚线标注共同上市日
+              shapes.push({{
+                type: 'line',
+                xref: 'x',
+                yref: 'paper',
+                x0: marker.date,
+                x1: marker.date,
+                y0: 0,
+                y1: 1,
+                line: {{ color: '#059669', width: 1.8, dash: 'dash' }}
+              }});
+
+              // 顶部标注气泡
+              annotations.push({{
+                xref: 'x',
+                yref: 'paper',
+                x: marker.date,
+                y: 0.99,
+                xanchor: alignRight ? 'right' : 'left',
+                yanchor: 'top',
+                xshift: alignRight ? -6 : 6,
+                text: marker.label,
+                showarrow: false,
+                align: alignRight ? 'right' : 'left',
+                bgcolor: 'rgba(236, 253, 245, 0.95)',
+                bordercolor: '#10b981',
+                borderwidth: 1,
+                borderpad: 5,
+                font: {{ size: 11, color: '#065f46' }}
+              }});
+
+              // X 轴底部高亮日期坐标标签
+              annotations.push({{
+                xref: 'x',
+                yref: 'paper',
+                x: marker.date,
+                y: 0.0,
+                xanchor: bottomAnchor,
+                yanchor: 'bottom',
+                text: '<b>' + marker.date + '</b>',
+                showarrow: false,
+                bgcolor: '#059669',
+                borderpad: 3,
+                font: {{ size: 10, color: '#ffffff' }}
+              }});
+            }}
           }}
 
           let curStart = fullMin;
@@ -656,6 +733,8 @@ def render_keyboard_zoom_chart(
             hovermode: 'x unified',
             template: 'plotly_white',
             margin: {{ l: 82, r: 16, t: 82, b: 30 }},
+            shapes: shapes,
+            annotations: annotations,
             legend: {{
               orientation: 'h',
               yanchor: 'bottom',
@@ -914,11 +993,16 @@ def run_portfolio_backtest(
 
     # 记录各标的在区间内的真实首日
     first_valid_dates = {}
+    port_first_ts: Dict[str, pd.Timestamp] = {}
     for t in all_tickers:
         valid_series = rets[t].dropna()
-        first_valid_dates[t] = (
-            valid_series.index[0].strftime("%Y-%m-%d") if not valid_series.empty else "无数据"
-        )
+        if not valid_series.empty:
+            first_ts = valid_series.index[0]
+            first_valid_dates[t] = first_ts.strftime("%Y-%m-%d")
+            if t in port_tickers:
+                port_first_ts[t] = first_ts
+        else:
+            first_valid_dates[t] = "无数据"
 
     # 2. 处理缺失历史（成立前对齐方式）
     primary_bench = benchmarks[0] if benchmarks else None
@@ -947,6 +1031,16 @@ def run_portfolio_backtest(
 
     dates = rets.index
     n = len(dates)
+
+    # 计算组合内所有成分标的的共同上市日（100% 真实数据起点）
+    common_real_ts = max(port_first_ts.values()) if port_first_ts else dates[0]
+    if common_real_ts < dates[0]:
+        common_real_ts = dates[0]
+    common_real_date = common_real_ts.strftime("%Y-%m-%d")
+    common_real_tickers = [
+        t for t, ts in port_first_ts.items() if ts == common_real_ts
+    ]
+    has_proxy_before = (align_mode == "proxy") and (common_real_ts > dates[0])
 
     # 3. 模拟组合再平衡净值演进
     rebal_flags = get_rebalance_flags(dates, rebalance_freq)
@@ -1037,6 +1131,9 @@ def run_portfolio_backtest(
         "corr_df": corr_df,
         "proxy_notes": proxy_notes,
         "first_valid_dates": first_valid_dates,
+        "common_real_date": common_real_date,
+        "common_real_tickers": common_real_tickers,
+        "has_proxy_before": has_proxy_before,
     }
 
 
@@ -1349,90 +1446,35 @@ except Exception as exc:
 actual_start = res["dates"][0].strftime("%Y-%m-%d")
 actual_end = res["dates"][-1].strftime("%Y-%m-%d")
 weight_summary = " · ".join([f"{t} {w*100:.1f}%" for t, w in valid_port_weights.items()])
+common_real_date = res["common_real_date"]
+common_real_tickers = res["common_real_tickers"]
+has_proxy_before = res["has_proxy_before"]
+limiting_str = "/".join(common_real_tickers) if common_real_tickers else ""
 
 info_msg = (
     f"**实际回测区间：** `{actual_start}` 至 `{actual_end}`（共 **{len(res['dates'])}** 期 / **{res['years_span']:.2f}** 年） | "
-    f"**调仓方式：** {rebal_label} | **当前仓位：** {weight_summary}"
+    f"**共同上市日（全真实数据起点）：** `{common_real_date}`"
+    + (f"（由 {limiting_str} 决定）" if has_proxy_before and limiting_str else "（全程100%真实数据）")
+    + f" | **调仓方式：** {rebal_label} | **当前仓位：** {weight_summary}"
 )
 if res["proxy_notes"]:
     info_msg += "\n\n**成立前替代说明：** " + "；".join(res["proxy_notes"]) + "。"
 st.info(info_msg)
 
-# 顶部 KPI 对比区
-port_m = res["metrics"]["自定义组合"]
-bench1 = valid_benchmarks[0] if len(valid_benchmarks) >= 1 else None
-bench1_m = res["metrics"][bench1] if bench1 else None
-
-kpi_cols = st.columns(5)
-with kpi_cols[0]:
-    delta_final = (
-        f"vs {bench1}: {port_m['final_val'] - bench1_m['final_val']:+,.0f}"
-        if bench1_m
-        else None
+# 构造走势图上的“共同上市日”坐标标注配置
+if has_proxy_before:
+    marker_label = (
+        f"<b>📍 共同上市日（右侧全真实数据）</b><br>"
+        f"{common_real_date} · {limiting_str} 上市后无替代"
     )
-    st.metric("组合期末总资产", f"${port_m['final_val']:,.0f}", delta=delta_final)
-with kpi_cols[1]:
-    delta_tot = (
-        f"vs {bench1}: {port_m['total_ret'] - bench1_m['total_ret']:+.2f}%"
-        if bench1_m
-        else None
-    )
-    st.metric("累计总收益率", f"{port_m['total_ret']:+.2f}%", delta=delta_tot)
-with kpi_cols[2]:
-    delta_cagr = (
-        f"vs {bench1}: {port_m['cagr'] - bench1_m['cagr']:+.2f}%"
-        if bench1_m
-        else None
-    )
-    st.metric("年化收益率 (CAGR)", f"{port_m['cagr']:.2f}%", delta=delta_cagr)
-with kpi_cols[3]:
-    delta_mdd = (
-        f"vs {bench1}: {port_m['max_dd'] - bench1_m['max_dd']:+.2f}%"
-        if bench1_m
-        else None
-    )
-    st.metric("区间最大回撤", f"{port_m['max_dd']:.2f}%", delta=delta_mdd)
-with kpi_cols[4]:
-    delta_sharpe = (
-        f"vs {bench1}: {port_m['sharpe'] - bench1_m['sharpe']:+.2f}"
-        if bench1_m
-        else None
-    )
-    st.metric("夏普比率 (Sharpe)", f"{port_m['sharpe']:.2f}", delta=delta_sharpe)
+else:
+    marker_label = f"<b>📍 共同上市起点（全程全真实数据）</b><br>{common_real_date}"
 
-# =============================================================================
-# 8. 交互式图表区（Plotly）
-# =============================================================================
-tab_equity, tab_dd, tab_annual, tab_struct = st.tabs(
-    ["📈 累计净值走势", "🌊 动态回撤曲线", "📊 年度收益与明细", "🧩 仓位与相关性分析"]
-)
-
-PALETTE = ["#1e3a8a", "#059669", "#ea580c", "#7c3aed", "#e11d48", "#0891b2", "#d97706", "#4f46e5"]
-
-# --- Tab 1: 累计净值走势 ---
-with tab_equity:
-    c_opt1, c_opt2 = st.columns([2, 1])
-    with c_opt1:
-        show_constituents = st.checkbox("在主图中叠加显示各成分股/ETF 独立净值曲线", value=False)
-    with c_opt2:
-        use_log_scale = st.toggle("启用对数坐标 (Log Scale)", value=False)
-
-    eq_df = res["equity_df"]
-    x_dates = [d.strftime("%Y-%m-%d") for d in eq_df.index]
-    bench_colors = ["#059669", "#ea580c", "#64748b", "#0d9488"]
-    eq_traces: List[Dict[str, object]] = []
-
-    # 组合主线
-    eq_traces.append(
-        {
-            "type": "scatter",
-            "mode": "lines",
-            "name": "自定义组合",
-            "x": x_dates,
-            "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df["自定义组合"]],
-            "line": {"color": "#1e3a8a", "width": 3.0},
-            "hovertemplate": "<b>自定义组合</b>: $%{y:,.0f}<extra></extra>",
-        }
+common_real_marker = {
+    "date": common_real_date,
+    "label": marker_label,
+    "hasProxyBefore": has_proxy_before,
+}
     )
 
     # 基准线
@@ -1480,6 +1522,7 @@ with tab_equity:
         use_log_scale=use_log_scale,
         height=520,
         chart_id="equity_chart",
+        common_real_marker=common_real_marker,
     )
 
 # --- Tab 2: 动态回撤曲线 ---
@@ -1524,6 +1567,7 @@ with tab_dd:
         use_log_scale=False,
         height=460,
         chart_id="drawdown_chart",
+        common_real_marker=common_real_marker,
     )
 
 # --- Tab 3: 年度收益率与完整绩效表 ---
