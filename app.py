@@ -132,6 +132,19 @@ st.markdown(
         color: #64748b;
         line-height: 1.45;
     }
+    div[data-testid="stAlert"] {
+        padding: 0.55rem 0.9rem !important;
+        border-radius: 10px !important;
+    }
+    div[data-testid="stAlert"] p,
+    div[data-testid="stAlert"] li {
+        font-size: 0.80rem !important;
+        line-height: 1.5 !important;
+    }
+    div[data-testid="stAlert"] code {
+        font-size: 0.76rem !important;
+        padding: 1px 4px !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
