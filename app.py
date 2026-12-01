@@ -82,6 +82,55 @@ st.markdown(
         padding: 8px 16px;
         font-weight: 600;
     }
+    .app-header {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-bottom: 0.75rem;
+        padding-bottom: 0.65rem;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .app-header-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+    .app-title {
+        margin: 0;
+        font-size: 1.48rem;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        color: #0f172a;
+        line-height: 1.3;
+    }
+    .author-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #92400e;
+        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+        border: 1px solid #fcd34d;
+        box-shadow: 0 1px 2px rgba(180, 83, 9, 0.08);
+        letter-spacing: 0.02em;
+    }
+    .author-badge-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #f59e0b;
+        display: inline-block;
+    }
+    .app-subtitle {
+        margin: 0;
+        font-size: 0.84rem;
+        color: #64748b;
+        line-height: 1.45;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1538,8 +1587,18 @@ with st.sidebar:
 # =============================================================================
 # 6. 主界面标题与执行回测
 # =============================================================================
-st.title("📈 全球股票 / ETF 组合实时回测看板")
-st.caption("实时拉取 Yahoo Finance 复权历史行情（含股息再投资），自由组合任意标的并与大盘基准对比。")
+st.markdown(
+    """
+    <div class="app-header">
+      <div class="app-header-row">
+        <h1 class="app-title">📈 全球股票 / ETF 组合实时回测看板</h1>
+        <span class="author-badge"><span class="author-badge-dot"></span>by 功德+1</span>
+      </div>
+      <p class="app-subtitle">实时拉取 Yahoo Finance 复权历史行情（含股息再投资），自由组合任意标的并与大盘基准对比。</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 if raw_weight_sum <= 0:
     st.info("请在左侧边栏输入至少 1 个股票或 ETF 代码及权重。")
