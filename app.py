@@ -1475,7 +1475,64 @@ common_real_marker = {
     "label": marker_label,
     "hasProxyBefore": has_proxy_before,
 }
-    )
+
+# 核心 KPI 指标卡片（对比第一基准）
+port_m = res["metrics"]["自定义组合"]
+bench_m = res["metrics"][valid_benchmarks[0]] if valid_benchmarks else None
+b_name = valid_benchmarks[0] if valid_benchmarks else ""
+
+c1, c2, c3, c4, c5 = st.columns(5)
+with c1:
+    delta_val = f"vs {b_name}: {port_m['final_val'] - bench_m['final_val']:+,.0f}" if bench_m else None
+    st.metric("组合期末总资产", f"${port_m['final_val']:,.0f}", delta=delta_val)
+with c2:
+    delta_ret = f"vs {b_name}: {port_m['total_ret'] - bench_m['total_ret']:+.2f}%" if bench_m else None
+    st.metric("累计总收益率", f"{port_m['total_ret']:+.2f}%", delta=delta_ret)
+with c3:
+    delta_cagr = f"vs {b_name}: {port_m['cagr'] - bench_m['cagr']:+.2f}%" if bench_m else None
+    st.metric("年化收益率 (CAGR)", f"{port_m['cagr']:.2f}%", delta=delta_cagr)
+with c4:
+    delta_mdd = f"vs {b_name}: {port_m['max_dd'] - bench_m['max_dd']:+.2f}%" if bench_m else None
+    st.metric("区间最大回撤", f"{port_m['max_dd']:.2f}%", delta=delta_mdd)
+with c5:
+    delta_sh = f"vs {b_name}: {port_m['sharpe'] - bench_m['sharpe']:+.2f}" if bench_m else None
+    st.metric("夏普比率 (Sharpe)", f"{port_m['sharpe']:.2f}", delta=delta_sh)
+
+# =============================================================================
+# 8. 可视化交互图表区（4 个标签页）
+# =============================================================================
+PALETTE = [
+    "#1e3a8a", "#10b981", "#f97316", "#d97706", "#7c3aed",
+    "#e11d48", "#0891b2", "#4f46e5", "#0d9488", "#be123c",
+]
+bench_colors = ["#10b981", "#f97316", "#64748b", "#0ea5e9"]
+
+tab_eq, tab_dd, tab_annual, tab_struct = st.tabs(
+    ["📈 累计净值走势", "📉 动态回撤曲线", "📊 年度收益与明细", "🧩 仓位与相关性分析"]
+)
+
+# --- Tab 1: 累计净值走势图 ---
+with tab_eq:
+    col_opt1, col_opt2 = st.columns([2, 1])
+    with col_opt1:
+        show_constituents = st.checkbox("在主图中叠加显示各成分股/ETF 独立净值曲线", value=False)
+    with col_opt2:
+        use_log_scale = st.toggle("启用对数坐标 (Log Scale)", value=False)
+
+    eq_df = res["equity_df"]
+    x_dates = [d.strftime("%Y-%m-%d") for d in eq_df.index]
+
+    eq_traces: List[Dict[str, object]] = [
+        {
+            "type": "scatter",
+            "mode": "lines",
+            "name": "自定义组合",
+            "x": x_dates,
+            "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df["自定义组合"]],
+            "line": {"color": "#1e3a8a", "width": 2.8},
+            "hovertemplate": "<b>自定义组合</b>: $%{y:,.0f}<extra></extra>",
+        }
+    ]
 
     # 基准线
     for idx, b in enumerate(valid_benchmarks):
