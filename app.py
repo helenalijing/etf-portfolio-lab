@@ -756,7 +756,7 @@ with tab_annual:
     st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
     st.markdown("##### 历年收益率明细表 (%)")
-    formatted_ann = ann_df.applymap(lambda v: f"{v:+.2f}%")
+    formatted_ann = ann_df.map(lambda v: f"{v:+.2f}%" if pd.notna(v) else "-")
     st.dataframe(formatted_ann, use_container_width=True)
 
     csv_bytes = res["equity_df"].round(2).to_csv().encode("utf-8-sig")
