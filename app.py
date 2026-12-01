@@ -14,6 +14,7 @@
 import datetime as dt
 import json
 import math
+import os
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -269,6 +270,80 @@ def _to_yahoo_a_ticker(code: str) -> str:
     return ""
 
 
+def _fetch_sina_page(node: str, page: int, num: int = 80) -> List[Dict[str, object]]:
+    """拉取新浪财经行情中心单页数据（对海外云服务器 IP 更友好）。"""
+    params = urllib.parse.urlencode(
+        {
+            "page": page,
+            "num": num,
+            "sort": "symbol",
+            "asc": 1,
+            "node": node,
+            "symbol": "",
+            "_s_r_a": "init",
+        }
+    )
+    url = (
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"Market_Center.getHQNodeData?{params}"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://vip.stock.finance.sina.com.cn/",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore").strip()
+    if not raw or raw == "null":
+        return []
+    data = json.loads(raw)
+    return data if isinstance(data, list) else []
+
+
+def _fetch_sina_node_all(node: str, max_pages: int = 85) -> List[Dict[str, object]]:
+    """并发拉取新浪财经指定板块全量列表（etf_hq_fund / hs_a）。"""
+    count_url = (
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"Market_Center.getHQNodeStockCount?node={urllib.parse.quote(node)}"
+    )
+    req = urllib.request.Request(
+        count_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://vip.stock.finance.sina.com.cn/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            total = int(json.loads(resp.read().decode("utf-8", errors="ignore")))
+    except Exception:
+        return []
+
+    if total <= 0:
+        return []
+
+    num = 80
+    total_pages = min(math.ceil(total / num), max_pages)
+    all_items: List[Dict[str, object]] = []
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        futures = [
+            executor.submit(_fetch_sina_page, node, p, num)
+            for p in range(1, total_pages + 1)
+        ]
+        for fut in as_completed(futures):
+            try:
+                items = fut.result()
+                if items:
+                    all_items.extend(items)
+            except Exception:
+                continue
+
+    return all_items
+
+
 def _fetch_eastmoney_page(
     fs: str,
     page: int,
@@ -298,7 +373,7 @@ def _fetch_eastmoney_page(
             "Referer": "https://quote.eastmoney.com/",
         },
     )
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urllib.request.urlopen(req, timeout=6) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     data = payload.get("data") or {}
     total = int(data.get("total") or 0)
@@ -307,8 +382,8 @@ def _fetch_eastmoney_page(
 
 
 def _fetch_eastmoney_all(fs: str, fields: str) -> List[Dict[str, object]]:
-    """并发分页拉取东方财富全量列表（自动主备域名容错）。"""
-    hosts = ["push2.eastmoney.com", "82.push2.eastmoney.com"]
+    """低并发分页拉取东方财富全量列表（多域名容错，降低被限流概率）。"""
+    hosts = ["push2delay.eastmoney.com", "push2.eastmoney.com", "82.push2.eastmoney.com"]
     active_host = hosts[0]
     total = 0
     first_items: List[Dict[str, object]] = []
@@ -330,7 +405,7 @@ def _fetch_eastmoney_all(fs: str, fields: str) -> List[Dict[str, object]]:
     all_items = list(first_items)
 
     if total_pages > 1:
-        with ThreadPoolExecutor(max_workers=8) as executor:
+        with ThreadPoolExecutor(max_workers=3) as executor:
             futures = {
                 executor.submit(
                     _fetch_eastmoney_page, fs, p, actual_pz, fields, active_host
@@ -351,23 +426,42 @@ def _fetch_eastmoney_all(fs: str, fields: str) -> List[Dict[str, object]]:
 @st.cache_data(ttl=43200, show_spinner=False)
 def load_full_ashare_catalog() -> Dict[str, object]:
     """
-    实时拉取全量沪深 A 股 ETF 与当前 PE-TTM > 0 的全部沪深 A 股，
+    多源拉取全量沪深 A 股 ETF 与当前 PE > 0 的全部沪深 A 股：
+    1) 若仓库根目录存在 ashare_catalog.json，直接秒级加载；
+    2) 优先使用新浪财经接口（海外云主机连通率高）；
+    3) 自动回退至东方财富多域名接口；
     自动生成拼音首字母并缓存 12 小时。
     """
+    # 0. 优先读取本地/仓库静态缓存文件（若用户配置了 GitHub Actions 或手动上传）
+    local_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ashare_catalog.json")
+    if os.path.exists(local_path):
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("etfs") or cached.get("stocks"):
+                return {
+                    "etfs": [tuple(x) for x in cached.get("etfs", [])],
+                    "stocks": [tuple(x) for x in cached.get("stocks", [])],
+                    "etf_count": len(cached.get("etfs", [])),
+                    "stock_count": len(cached.get("stocks", [])),
+                    "source": "仓库缓存",
+                    "updated_at": cached.get("updated_at", ""),
+                }
+        except Exception:
+            pass
+
     etf_records: List[Tuple[str, str, str, str]] = []
     stock_records: List[Tuple[str, str, str, str]] = []
     seen_etf = set()
     seen_stock = set()
+    sources_used: List[str] = []
 
-    # 1. 全量沪深 A 股 ETF
+    # 1. 全量沪深 A 股 ETF：优先新浪财经，失败再走东方财富
     try:
-        raw_etfs = _fetch_eastmoney_all(
-            fs="b:MK0021,b:MK0022,b:MK0023,b:MK0024",
-            fields="f12,f14",
-        )
-        for item in raw_etfs:
-            code = str(item.get("f12", "")).strip()
-            name = str(item.get("f14", "")).strip()
+        sina_etfs = _fetch_sina_node_all("etf_hq_fund", max_pages=25)
+        for item in sina_etfs:
+            code = str(item.get("code", "")).strip()
+            name = str(item.get("name", "")).strip()
             yahoo_code = _to_yahoo_a_ticker(code)
             if not yahoo_code or not name or yahoo_code in seen_etf:
                 continue
@@ -375,36 +469,85 @@ def load_full_ashare_catalog() -> Dict[str, object]:
             py = get_pinyin_initials(name)
             label = f"{yahoo_code} | {name} [{py} {code}] · A股ETF"
             etf_records.append((yahoo_code, name, py, label))
+        if etf_records:
+            sources_used.append("新浪财经")
     except Exception:
         pass
 
-    # 2. 全量沪深 A 股（仅保留当前市盈率 TTM > 0 的股票）
+    if not etf_records:
+        try:
+            raw_etfs = _fetch_eastmoney_all(
+                fs="b:MK0021,b:MK0022,b:MK0023,b:MK0024",
+                fields="f12,f14",
+            )
+            for item in raw_etfs:
+                code = str(item.get("f12", "")).strip()
+                name = str(item.get("f14", "")).strip()
+                yahoo_code = _to_yahoo_a_ticker(code)
+                if not yahoo_code or not name or yahoo_code in seen_etf:
+                    continue
+                seen_etf.add(yahoo_code)
+                py = get_pinyin_initials(name)
+                label = f"{yahoo_code} | {name} [{py} {code}] · A股ETF"
+                etf_records.append((yahoo_code, name, py, label))
+            if etf_records:
+                sources_used.append("东方财富")
+        except Exception:
+            pass
+
+    # 2. 全量沪深 A 股（PE > 0）：优先新浪财经，失败再走东方财富
     try:
-        raw_stocks = _fetch_eastmoney_all(
-            fs="m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
-            fields="f12,f14,f115",
-        )
-        for item in raw_stocks:
-            code = str(item.get("f12", "")).strip()
-            name = str(item.get("f14", "")).strip()
-            pe_raw = item.get("f115")
+        sina_stocks = _fetch_sina_node_all("hs_a", max_pages=85)
+        for item in sina_stocks:
+            code = str(item.get("code", "")).strip()
+            name = str(item.get("name", "")).strip()
+            pe_raw = item.get("per")
             yahoo_code = _to_yahoo_a_ticker(code)
             if not yahoo_code or not name or yahoo_code in seen_stock:
                 continue
             try:
-                pe_ttm = float(pe_raw)
+                pe_val = float(pe_raw)
             except (TypeError, ValueError):
                 continue
-            if not math.isfinite(pe_ttm) or pe_ttm <= 0:
+            if not math.isfinite(pe_val) or pe_val <= 0:
                 continue
             seen_stock.add(yahoo_code)
             py = get_pinyin_initials(name)
-            label = f"{yahoo_code} | {name} [{py} {code}] · PE-TTM:{pe_ttm:.1f}"
+            label = f"{yahoo_code} | {name} [{py} {code}] · PE:{pe_val:.1f}"
             stock_records.append((yahoo_code, name, py, label))
+        if stock_records and "新浪财经" not in sources_used:
+            sources_used.append("新浪财经")
     except Exception:
         pass
 
-    # 按代码排序，便于浏览
+    if not stock_records:
+        try:
+            raw_stocks = _fetch_eastmoney_all(
+                fs="m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
+                fields="f12,f14,f115",
+            )
+            for item in raw_stocks:
+                code = str(item.get("f12", "")).strip()
+                name = str(item.get("f14", "")).strip()
+                pe_raw = item.get("f115")
+                yahoo_code = _to_yahoo_a_ticker(code)
+                if not yahoo_code or not name or yahoo_code in seen_stock:
+                    continue
+                try:
+                    pe_ttm = float(pe_raw)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(pe_ttm) or pe_ttm <= 0:
+                    continue
+                seen_stock.add(yahoo_code)
+                py = get_pinyin_initials(name)
+                label = f"{yahoo_code} | {name} [{py} {code}] · PE-TTM:{pe_ttm:.1f}"
+                stock_records.append((yahoo_code, name, py, label))
+            if stock_records and "东方财富" not in sources_used:
+                sources_used.append("东方财富")
+        except Exception:
+            pass
+
     etf_records.sort(key=lambda x: x[0])
     stock_records.sort(key=lambda x: x[0])
 
@@ -413,6 +556,7 @@ def load_full_ashare_catalog() -> Dict[str, object]:
         "stocks": stock_records,
         "etf_count": len(etf_records),
         "stock_count": len(stock_records),
+        "source": "/".join(sources_used) if sources_used else "内置字典",
         "updated_at": dt.datetime.now().strftime("%H:%M"),
     }
 
@@ -1198,13 +1342,13 @@ with st.sidebar:
     # 若实时拉取失败，回退至内置 A 股热门列表
     if not a_etf_options and not a_stock_options:
         all_options = CATALOG_OPTIONS
-        st.caption("⚠️ 全A股列表实时拉取受限，当前暂用内置热门字典（可点下方刷新重试）。")
+        st.caption("⚠️ 海外云端拉取受限，暂用内置字典（下方可直接输 6 位 A 股代码添加）。")
     else:
         all_options = global_only_options + a_etf_options + a_stock_options
         st.caption(
-            f"已载入：**A股ETF {ashare_data['etf_count']} 只** · "
-            f"**PE-TTM>0 A股 {ashare_data['stock_count']} 只** · "
-            f"**海外热门 {len(global_only_options)} 只**"
+            f"数据源：**{ashare_data.get('source', '实时')}** · "
+            f"A股ETF **{ashare_data['etf_count']}** 只 · "
+            f"正PE A股 **{ashare_data['stock_count']}** 只"
         )
 
     col_scope, col_ref = st.columns([3.2, 1])
@@ -1254,28 +1398,33 @@ with st.sidebar:
         add_clicked = st.button("➕ 加入组合", use_container_width=True, disabled=selected_catalog is None)
 
     # 全球冷门标的联网搜索兜底
-    with st.expander("🔍 没找到？联网搜索全球任意代码"):
+    with st.expander("🔍 没找到？联网搜索或直输 6 位 A 股代码"):
         remote_q = st.text_input(
-            "输入英文名或代码关键词",
-            placeholder="如 Berkshire / Toyota / 600036",
+            "输入代码或英文名（支持直输 6 位 A 股代码）",
+            placeholder="如 600036 / 159915 / Berkshire",
             key="remote_search_input",
         )
         remote_choice = None
         if remote_q.strip():
-            remote_hits = search_yahoo_symbols(remote_q)
-            if remote_hits:
-                hit_map = {lbl: sym for sym, lbl in remote_hits}
-                picked_lbl = st.selectbox(
-                    "选择联网匹配结果",
-                    options=list(hit_map.keys()),
-                    key="remote_search_select",
-                )
-                remote_choice = hit_map[picked_lbl]
+            auto_a = _to_yahoo_a_ticker(remote_q.strip())
+            if auto_a:
+                st.caption(f"已自动识别为 A 股代码：**{auto_a}**，可直接点击下方加入组合。")
+                remote_choice = auto_a
             else:
-                st.caption("未匹配到结果，可直接点击下方按您输入的代码强制添加。")
-                remote_choice = remote_q.strip().upper()
+                remote_hits = search_yahoo_symbols(remote_q)
+                if remote_hits:
+                    hit_map = {lbl: sym for sym, lbl in remote_hits}
+                    picked_lbl = st.selectbox(
+                        "选择联网匹配结果",
+                        options=list(hit_map.keys()),
+                        key="remote_search_select",
+                    )
+                    remote_choice = hit_map[picked_lbl]
+                else:
+                    st.caption("未匹配到结果，可直接点击下方按您输入的代码强制添加。")
+                    remote_choice = remote_q.strip().upper()
         remote_add_clicked = st.button(
-            "➕ 添加联网搜索标的",
+            "➕ 添加搜索标的",
             use_container_width=True,
             disabled=not remote_choice,
         )
