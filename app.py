@@ -12,12 +12,16 @@
 """
 
 import datetime as dt
+import json
+import urllib.parse
+import urllib.request
 from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 
 # =============================================================================
@@ -89,6 +93,499 @@ PRESETS: Dict[str, List[Dict[str, object]]] = {
         {"代码": "510300.SS", "权重(%)": 25.0},
     ],
 }
+
+# =============================================================================
+# 2.5 内置全球热门股票 / ETF 字典（支持代码、中文名、拼音首字母搜索）
+# =============================================================================
+STOCK_CATALOG: List[Tuple[str, str, str]] = [
+    # --- 美股热门宽基与策略 ETF ---
+    ("SPY", "标普500 ETF (SPDR)", "bp500 bpwby spy"),
+    ("VOO", "标普500 ETF (领航)", "bp500 lhbp500 voo"),
+    ("IVV", "标普500 ETF (安硕)", "bp500 asbp500 ivv"),
+    ("QQQ", "纳斯达克100 ETF", "nsdk100 nz100 nsq qqq"),
+    ("QQQM", "纳斯达克100 迷你ETF", "nsdk100 nz100 mn qqqm"),
+    ("SPMO", "标普500动量 ETF", "bp500dl bpdl dl spmo"),
+    ("MOAT", "宽护城河 ETF", "khch hch moat"),
+    ("IWY", "罗素领先200成长 ETF", "lslx200cz lscz cz iwy"),
+    ("SCHD", "美国红利股 ETF", "mghlg hl hlg schd"),
+    ("VUG", "领航成长股 ETF", "lhczg czg vug"),
+    ("VTV", "领航价值股 ETF", "lhjzg jzg vtv"),
+    ("VTI", "美国全市场 ETF", "mgqsc qsc vti"),
+    ("VT", "全球股票 ETF", "qqgp qq vt"),
+    ("DIA", "道琼斯工业 ETF", "dqs gy dia"),
+    ("IWM", "罗素2000小盘 ETF", "ls2000 xp iwm"),
+    ("SMH", "半导体 ETF (VanEck)", "bdt xp smh"),
+    ("SOXX", "费城半导体 ETF", "fcbdt bdt soxx"),
+    ("XLK", "标普科技行业 ETF", "bpkj kj xlk"),
+    ("XLF", "标普金融行业 ETF", "bpjr jr xlf"),
+    ("XLE", "标普能源行业 ETF", "bpny ny xle"),
+    ("XLV", "标普医疗保健 ETF", "bpyl yl xlv"),
+    ("XLP", "标普必需消费 ETF", "bpxf xf xlp"),
+    ("ARKK", "木头姐创新 ETF", "mtj cx arkk"),
+    ("VYM", "领航高股息 ETF", "lhggx ggx vym"),
+    ("JEPI", "摩根大通高息 ETF", "mgdt gx jepi"),
+    ("JEPQ", "纳指高息期权 ETF", "nzgx jepq"),
+    ("TLT", "美国20年期国债 ETF", "mg20ngz gz cz tlt"),
+    ("IEF", "美国7-10年国债 ETF", "mg710ngz gz ief"),
+    ("SHY", "美国1-3年短债 ETF", "mgdz dz shy"),
+    ("SGOV", "美国超短期国债 ETF", "cdqgz hb sgov"),
+    ("GLD", "黄金 ETF (SPDR)", "hj gld"),
+    ("IAU", "黄金 ETF (安硕)", "hj ashj iau"),
+    ("SLV", "白银 ETF", "by slv"),
+    ("IBIT", "贝莱德比特币 ETF", "bld btb btc ibit"),
+    ("KWEB", "中概互联 ETF", "zghl zg kweb"),
+    ("FXI", "中国大盘股 ETF", "zgdp fxi"),
+    ("MCHI", "MSCI中国 ETF", "mscizg mchi"),
+    ("EWJ", "日本股市 ETF", "rbgs rb ewj"),
+    ("INDA", "印度股市 ETF", "ydgs yd inda"),
+    ("TQQQ", "三倍做多纳指100", "sbzd nz100 tqqq"),
+    ("SOXL", "三倍做多半导体", "sbzd bdt soxl"),
+    # --- 美股科技与龙头个股 ---
+    ("AAPL", "苹果 Apple", "pg aapl"),
+    ("MSFT", "微软 Microsoft", "wr msft"),
+    ("NVDA", "英伟达 NVIDIA", "ywd nvda"),
+    ("GOOGL", "谷歌 Alphabet", "gg googl"),
+    ("AMZN", "亚马逊 Amazon", "ymx amzn"),
+    ("META", "Meta (脸书)", "ls meta"),
+    ("TSLA", "特斯拉 Tesla", "tsl tsla"),
+    ("AVGO", "博通 Broadcom", "bt avgo"),
+    ("TSM", "台积电 TSMC", "tjd tsm"),
+    ("BRK-B", "伯克希尔 B", "bkxe bft brkb"),
+    ("LLY", "礼来制药", "llzy ll lly"),
+    ("JPM", "摩根大通", "mgdt jpm"),
+    ("V", "维萨 Visa", "ws visa"),
+    ("MA", "万事达 Mastercard", "wsd ma"),
+    ("UNH", "联合健康", "lhjk unh"),
+    ("COST", "好市多 Costco", "hsd cost"),
+    ("WMT", "沃尔玛 Walmart", "wem wmt"),
+    ("NFLX", "奈飞 Netflix", "nf nflx"),
+    ("AMD", "超威半导体 AMD", "cw bdt amd"),
+    ("ORCL", "甲骨文 Oracle", "jgw orcl"),
+    ("PLTR", "Palantir", "pltr"),
+    ("COIN", "Coinbase", "coin"),
+    ("BABA", "阿里巴巴 (美股)", "albb ali baba"),
+    ("PDD", "拼多多", "pdd"),
+    ("JD", "京东 (美股)", "jd"),
+    # --- 港股热门股票与 ETF ---
+    ("0700.HK", "腾讯控股", "txkg tx 0700"),
+    ("9988.HK", "阿里巴巴-W", "albb ali 9988"),
+    ("3690.HK", "美团-W", "mt 3690"),
+    ("1810.HK", "小米集团-W", "xmjt xm 1810"),
+    ("1211.HK", "比亚迪股份", "byd 1211"),
+    ("9618.HK", "京东集团-SW", "jdjt jd 9618"),
+    ("9999.HK", "网易-S", "wy 9999"),
+    ("0981.HK", "中芯国际", "zxgj zx 0981"),
+    ("0941.HK", "中国移动", "zgyd yd 0941"),
+    ("0883.HK", "中国海洋石油", "zghy zhy 0883"),
+    ("0005.HK", "汇丰控股", "hfkg hf 0005"),
+    ("0388.HK", "香港交易所", "xgjys gj 0388"),
+    ("2800.HK", "盈富基金 (恒生指数)", "yfjj hszs hz 2800"),
+    ("3033.HK", "南方恒生科技 ETF", "hskj hk 3033"),
+    ("3110.HK", "恒生高股息 ETF", "hsggx ggx 3110"),
+    # --- A 股热门宽基与行业 ETF ---
+    ("510300.SS", "沪深300 ETF (华泰柏瑞)", "hs300 300 510300"),
+    ("510500.SS", "中证500 ETF", "zz500 500 510500"),
+    ("512100.SS", "中证1000 ETF", "zz1000 1000 512100"),
+    ("510050.SS", "上证50 ETF", "sz50 50 510050"),
+    ("159915.SZ", "创业板 ETF (易方达)", "cyb cybz 159915"),
+    ("588000.SS", "科创50 ETF", "kc50 kcb 588000"),
+    ("589000.SS", "科创综指 ETF", "kczz kc 589000"),
+    ("510880.SS", "红利 ETF", "hl hletf 510880"),
+    ("512890.SS", "红利低波 ETF", "hldb db 512890"),
+    ("513100.SS", "纳指 ETF (国泰)", "nz nsdk 513100"),
+    ("513500.SS", "标普500 ETF (博时)", "bp500 513500"),
+    ("518880.SS", "黄金 ETF (华安)", "hj 518880"),
+    ("512480.SS", "半导体 ETF", "bdt 512480"),
+    ("512010.SS", "医药 ETF", "yy 512010"),
+    ("512690.SS", "酒 ETF", "bj j 512690"),
+    ("512800.SS", "银行 ETF", "yh 512800"),
+    ("512880.SS", "证券 ETF", "zq qs 512880"),
+    # --- A 股热门龙头个股 ---
+    ("600519.SS", "贵州茅台", "gzmt mt 600519"),
+    ("300750.SZ", "宁德时代", "ndsd nw 300750"),
+    ("601318.SS", "中国平安", "zgpa pa 601318"),
+    ("600036.SS", "招商银行", "zsyh zh 600036"),
+    ("002594.SZ", "比亚迪", "byd 002594"),
+    ("000858.SZ", "五粮液", "wly 000858"),
+    ("000333.SZ", "美的集团", "mdjt md 000333"),
+    ("600900.SS", "长江电力", "cjdl cd 600900"),
+    ("601899.SS", "紫金矿业", "zjky zj 601899"),
+    ("601088.SS", "中国神华", "zgsh sh 601088"),
+    ("688981.SS", "中芯国际 (A股)", "zxgj zx 688981"),
+    ("688256.SS", "寒武纪", "hwj 688256"),
+    # --- 新加坡与加密货币 ---
+    ("D05.SI", "星展银行 DBS", "xzyh dbs d05"),
+    ("ES3.SI", "新加坡海峡时报 ETF", "hxsp xjp es3"),
+    ("BTC-USD", "比特币 Bitcoin", "btb btc"),
+    ("ETH-USD", "以太坊 Ethereum", "ytf eth"),
+]
+
+TICKER_NAME_MAP: Dict[str, str] = {code: name for code, name, _ in STOCK_CATALOG}
+CATALOG_OPTIONS: List[str] = [
+    f"{code} | {name} [{pinyin}]" for code, name, pinyin in STOCK_CATALOG
+]
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def search_yahoo_symbols(query: str) -> List[Tuple[str, str]]:
+    """联网调用 Yahoo Finance 搜索接口，便于查找内置字典之外的全球冷门标的。"""
+    q = query.strip()
+    if not q:
+        return []
+    url = (
+        "https://query2.finance.yahoo.com/v1/finance/search?"
+        + urllib.parse.urlencode({"q": q, "quotesCount": 12, "newsCount": 0})
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; PortfolioBacktest/1.0)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        results = []
+        for item in data.get("quotes", []):
+            sym = item.get("symbol")
+            if not sym:
+                continue
+            name = item.get("shortname") or item.get("longname") or ""
+            exch = item.get("exchDisp") or item.get("exchange") or ""
+            label = f"{sym} | {name} ({exch})" if name else sym
+            results.append((sym, label))
+        return results
+    except Exception:
+        return []
+
+
+def render_keyboard_zoom_chart(
+    traces: List[Dict[str, object]],
+    y_title: str,
+    y_prefix: str = "",
+    y_suffix: str = "",
+    use_log_scale: bool = False,
+    height: int = 510,
+    chart_id: str = "equity_chart",
+) -> None:
+    """
+    渲染支持股票软件级键盘缩放的 Plotly 走势图：
+    - ↑ 放大（聚焦右侧最新区间，并自动适配纵轴高低点）
+    - ↓ 缩小（向外扩展时间窗口，直至全区间）
+    - ← / → 左右平移时间窗口
+    - R / Esc 一键恢复全区间
+    - 同时支持鼠标滚轮缩放与顶部快捷时间按钮
+    """
+    traces_json = json.dumps(traces, ensure_ascii=False)
+    config_json = json.dumps(
+        {
+            "chartId": chart_id,
+            "yTitle": y_title,
+            "yPrefix": y_prefix,
+            "ySuffix": y_suffix,
+            "useLog": use_log_scale,
+            "height": height - 48,
+        },
+        ensure_ascii=False,
+    )
+
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+      <style>
+        html, body {{
+          margin: 0;
+          padding: 0;
+          background: transparent;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+          overflow: hidden;
+        }}
+        .toolbar {{
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 4px 6px 6px 6px;
+          font-size: 12px;
+          color: #475569;
+        }}
+        .hint kbd {{
+          display: inline-block;
+          padding: 1px 6px;
+          font-size: 11px;
+          font-weight: 600;
+          color: #1e293b;
+          background: #f1f5f9;
+          border: 1px solid #cbd5e1;
+          border-radius: 4px;
+          box-shadow: 0 1px 0 #cbd5e1;
+          margin: 0 2px;
+        }}
+        .btn-group {{
+          display: flex;
+          align-items: center;
+          gap: 4px;
+        }}
+        .zbtn {{
+          border: 1px solid #cbd5e1;
+          background: #ffffff;
+          color: #334155;
+          border-radius: 6px;
+          padding: 3px 9px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.12s;
+        }}
+        .zbtn:hover {{
+          background: #eff6ff;
+          border-color: #3b82f6;
+          color: #1d4ed8;
+        }}
+        #plot-container {{
+          width: 100%;
+          outline: none;
+          border-radius: 8px;
+        }}
+      </style>
+    </head>
+    <body>
+      <div class="toolbar">
+        <div class="hint">
+          ⌨️ 股票软件快捷键：<kbd>↑</kbd> 放大 <kbd>↓</kbd> 缩小 <kbd>←</kbd><kbd>→</kbd> 平移 <kbd>R</kbd> 重置（支持鼠标滚轮缩放）
+        </div>
+        <div class="btn-group">
+          <button class="zbtn" id="btn-in" title="放大 (↑)">＋ 放大</button>
+          <button class="zbtn" id="btn-out" title="缩小 (↓)">－ 缩小</button>
+          <button class="zbtn" id="btn-reset" title="重置全区间 (R)">重置全区间</button>
+        </div>
+      </div>
+      <div id="plot-container" tabindex="0"></div>
+
+      <script>
+        (function() {{
+          const traces = {traces_json};
+          const cfg = {config_json};
+          const gd = document.getElementById('plot-container');
+
+          // 提取全部有效时间戳范围
+          let fullMin = Infinity;
+          let fullMax = -Infinity;
+          const parsedX = traces.map(tr => tr.x.map(d => new Date(d).getTime()));
+          parsedX.forEach(arr => {{
+            if (arr.length) {{
+              if (arr[0] < fullMin) fullMin = arr[0];
+              if (arr[arr.length - 1] > fullMax) fullMax = arr[arr.length - 1];
+            }}
+          }});
+          if (!isFinite(fullMin) || !isFinite(fullMax) || fullMax <= fullMin) {{
+            fullMin = Date.now() - 86400000 * 365;
+            fullMax = Date.now();
+          }}
+
+          let curStart = fullMin;
+          let curEnd = fullMax;
+          const MIN_SPAN = 1000 * 60 * 60 * 24 * 35; // 最小缩放至约 5 周
+
+          function computeVisibleYRange(startMs, endMs) {{
+            let yMin = Infinity;
+            let yMax = -Infinity;
+            for (let t = 0; t < traces.length; t++) {{
+              const tr = traces[t];
+              if (tr.visible === 'legendonly' || tr.visible === false) continue;
+              const xs = parsedX[t];
+              const ys = tr.y;
+              for (let i = 0; i < xs.length; i++) {{
+                if (xs[i] >= startMs && xs[i] <= endMs) {{
+                  const v = ys[i];
+                  if (v !== null && v !== undefined && isFinite(v)) {{
+                    if (cfg.useLog && v <= 0) continue;
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                  }}
+                }}
+              }}
+            }}
+            if (!isFinite(yMin) || !isFinite(yMax)) return null;
+            if (cfg.useLog) {{
+              const lMin = Math.log10(yMin);
+              const lMax = Math.log10(yMax);
+              const pad = Math.max((lMax - lMin) * 0.08, 0.03);
+              return [lMin - pad, lMax + pad];
+            }} else {{
+              const pad = Math.max((yMax - yMin) * 0.08, Math.abs(yMax) * 0.02 || 1);
+              return [yMin - pad, yMax + pad];
+            }}
+          }}
+
+          function applyRange(newStart, newEnd) {{
+            curStart = Math.max(fullMin, Math.min(newStart, fullMax - MIN_SPAN));
+            curEnd = Math.min(fullMax, Math.max(newEnd, curStart + MIN_SPAN));
+            const yRange = computeVisibleYRange(curStart, curEnd);
+            const update = {{
+              'xaxis.range': [new Date(curStart).toISOString().slice(0, 10), new Date(curEnd).toISOString().slice(0, 10)],
+              'xaxis.autorange': false
+            }};
+            if (yRange) {{
+              update['yaxis.range'] = yRange;
+              update['yaxis.autorange'] = false;
+            }}
+            Plotly.relayout(gd, update);
+          }}
+
+          function zoomIn() {{
+            const span = curEnd - curStart;
+            const newSpan = Math.max(MIN_SPAN, span * 0.72);
+            // 像股票软件一样锚定右侧最新日期向内放大
+            applyRange(curEnd - newSpan, curEnd);
+          }}
+
+          function zoomOut() {{
+            const span = curEnd - curStart;
+            const fullSpan = fullMax - fullMin;
+            const newSpan = Math.min(fullSpan, span / 0.72);
+            let ns = curEnd - newSpan;
+            let ne = curEnd;
+            if (ns < fullMin) {{
+              ns = fullMin;
+              ne = Math.min(fullMax, fullMin + newSpan);
+            }}
+            applyRange(ns, ne);
+          }}
+
+          function pan(direction) {{
+            const span = curEnd - curStart;
+            const shift = span * 0.18 * direction;
+            let ns = curStart + shift;
+            let ne = curEnd + shift;
+            if (ns < fullMin) {{
+              ns = fullMin;
+              ne = Math.min(fullMax, fullMin + span);
+            }}
+            if (ne > fullMax) {{
+              ne = fullMax;
+              ns = Math.max(fullMin, fullMax - span);
+            }}
+            applyRange(ns, ne);
+          }}
+
+          function resetZoom() {{
+            applyRange(fullMin, fullMax);
+          }}
+
+          const layout = {{
+            height: cfg.height,
+            hovermode: 'x unified',
+            template: 'plotly_white',
+            margin: {{ l: 58, r: 16, t: 36, b: 28 }},
+            legend: {{ orientation: 'h', yanchor: 'bottom', y: 1.03, xanchor: 'left', x: 0 }},
+            xaxis: {{
+              type: 'date',
+              rangeselector: {{
+                buttons: [
+                  {{ count: 6, label: '6M', step: 'month', stepmode: 'backward' }},
+                  {{ count: 1, label: '1Y', step: 'year', stepmode: 'backward' }},
+                  {{ count: 3, label: '3Y', step: 'year', stepmode: 'backward' }},
+                  {{ count: 5, label: '5Y', step: 'year', stepmode: 'backward' }},
+                  {{ count: 10, label: '10Y', step: 'year', stepmode: 'backward' }},
+                  {{ step: 'all', label: '全部' }}
+                ],
+                bgcolor: '#f8fafc',
+                activecolor: '#dbeafe',
+                font: {{ size: 11 }}
+              }}
+            }},
+            yaxis: {{
+              title: cfg.yTitle,
+              type: cfg.useLog ? 'log' : 'linear',
+              tickprefix: cfg.yPrefix,
+              ticksuffix: cfg.ySuffix,
+              tickformat: cfg.yPrefix === '$' ? ',.0f' : '.1f',
+              gridcolor: '#f1f5f9'
+            }}
+          }};
+
+          Plotly.newPlot(gd, traces, layout, {{
+            responsive: true,
+            scrollZoom: true,
+            displaylogo: false,
+            modeBarButtonsToRemove: ['lasso2d', 'select2d']
+          }});
+
+          // 同步手动拖拽/滚轮缩放后的当前区间，并自动适配纵轴
+          gd.on('plotly_relayout', function(ev) {{
+            if (ev['xaxis.autorange'] === true) {{
+              curStart = fullMin;
+              curEnd = fullMax;
+              const yr = computeVisibleYRange(curStart, curEnd);
+              if (yr) Plotly.relayout(gd, {{ 'yaxis.range': yr, 'yaxis.autorange': false }});
+              return;
+            }}
+            const r0 = ev['xaxis.range[0]'] || (ev['xaxis.range'] && ev['xaxis.range'][0]);
+            const r1 = ev['xaxis.range[1]'] || (ev['xaxis.range'] && ev['xaxis.range'][1]);
+            if (r0 && r1) {{
+              curStart = new Date(r0).getTime();
+              curEnd = new Date(r1).getTime();
+              if (!ev['yaxis.range'] && !ev['yaxis.range[0]']) {{
+                const yr = computeVisibleYRange(curStart, curEnd);
+                if (yr) Plotly.relayout(gd, {{ 'yaxis.range': yr, 'yaxis.autorange': false }});
+              }}
+            }}
+          }});
+
+          document.getElementById('btn-in').addEventListener('click', zoomIn);
+          document.getElementById('btn-out').addEventListener('click', zoomOut);
+          document.getElementById('btn-reset').addEventListener('click', resetZoom);
+
+          function handleKeyDown(e) {{
+            const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {{
+              return;
+            }}
+            // 仅当本图表在父页面中可见时响应（避免隐藏 Tab 抢占快捷键）
+            if (window.frameElement && window.frameElement.offsetParent === null) {{
+              return;
+            }}
+            if (e.key === 'ArrowUp') {{
+              e.preventDefault();
+              zoomIn();
+            }} else if (e.key === 'ArrowDown') {{
+              e.preventDefault();
+              zoomOut();
+            }} else if (e.key === 'ArrowLeft') {{
+              e.preventDefault();
+              pan(-1);
+            }} else if (e.key === 'ArrowRight') {{
+              e.preventDefault();
+              pan(1);
+            }} else if (e.key === 'r' || e.key === 'R' || e.key === 'Escape') {{
+              resetZoom();
+            }}
+          }}
+
+          window.addEventListener('keydown', handleKeyDown);
+
+          // 同步监听父页面按键，用户无需先点击图表内部即可直接按 ↑/↓ 缩放
+          try {{
+            const parentDoc = window.parent.document;
+            const keyName = '__plotlyZoomHandler_' + cfg.chartId;
+            if (window.parent[keyName]) {{
+              parentDoc.removeEventListener('keydown', window.parent[keyName]);
+            }}
+            window.parent[keyName] = handleKeyDown;
+            parentDoc.addEventListener('keydown', handleKeyDown);
+          }} catch (err) {{
+            // 跨域受限时仍可通过点击图表后使用键盘缩放
+          }}
+        }})();
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=height, scrolling=False)
+
 
 # =============================================================================
 # 3. 雅虎财经实时数据拉取（带 1 小时缓存与多版本兼容处理）
@@ -360,6 +857,22 @@ if "portfolio_df" not in st.session_state:
         PRESETS["四合一美股 ETF (SPMO/MOAT/IWY/SCHD)"]
     )
 
+
+def _upsert_portfolio_ticker(base_df: pd.DataFrame, ticker: str, weight: float) -> pd.DataFrame:
+    """将选中的标的加入组合（若已存在则更新其权重）。"""
+    df = base_df.copy()
+    t_clean = ticker.strip().upper()
+    if not t_clean:
+        return df
+    mask = df["代码"].astype(str).str.strip().str.upper() == t_clean
+    if mask.any():
+        df.loc[mask, "权重(%)"] = float(weight)
+    else:
+        new_row = pd.DataFrame([{"代码": t_clean, "权重(%)": float(weight)}])
+        df = pd.concat([df, new_row], ignore_index=True)
+    return df
+
+
 with st.sidebar:
     st.title("⚙️ 组合回测配置")
 
@@ -374,11 +887,56 @@ with st.sidebar:
             st.session_state.portfolio_df = pd.DataFrame(PRESETS[selected_preset])
             st.rerun()
 
-    st.markdown("##### 1. 投资组合标的与权重")
-    st.caption(
-        "可直接修改代码、双击改权重，或点表格底部 `+` 新增任意标的。"
-        "美股填 `AAPL`/`SPMO`，港股填 `0700.HK`，A股填 `510300.SS`/`159915.SZ`。"
+    st.markdown("##### 1. 搜索并添加标的（支持拼音首字母）")
+    selected_catalog = st.selectbox(
+        "下拉搜索（输入代码 / 中文 / 拼音首字母）",
+        options=CATALOG_OPTIONS,
+        index=None,
+        placeholder="如输入 gzmt / txkg / bp500 / cyb / NVDA ...",
+        help="支持按代码、中文名或拼音首字母即时模糊筛选，选中后点击下方按钮加入组合。",
     )
+    col_add_w, col_add_btn = st.columns([1, 1.3])
+    with col_add_w:
+        add_weight = st.number_input(
+            "添加权重(%)",
+            min_value=1.0,
+            max_value=100.0,
+            value=25.0,
+            step=5.0,
+            label_visibility="collapsed",
+        )
+    with col_add_btn:
+        add_clicked = st.button("➕ 加入组合", use_container_width=True, disabled=selected_catalog is None)
+
+    # 全球冷门标的联网搜索兜底
+    with st.expander("🔍 没找到？联网搜索全球任意代码"):
+        remote_q = st.text_input(
+            "输入英文名或代码关键词",
+            placeholder="如 Berkshire / Toyota / 600036",
+            key="remote_search_input",
+        )
+        remote_choice = None
+        if remote_q.strip():
+            remote_hits = search_yahoo_symbols(remote_q)
+            if remote_hits:
+                hit_map = {lbl: sym for sym, lbl in remote_hits}
+                picked_lbl = st.selectbox(
+                    "选择联网匹配结果",
+                    options=list(hit_map.keys()),
+                    key="remote_search_select",
+                )
+                remote_choice = hit_map[picked_lbl]
+            else:
+                st.caption("未匹配到结果，可直接点击下方按您输入的代码强制添加。")
+                remote_choice = remote_q.strip().upper()
+        remote_add_clicked = st.button(
+            "➕ 添加联网搜索标的",
+            use_container_width=True,
+            disabled=not remote_choice,
+        )
+
+    st.markdown("##### 2. 当前持仓列表与权重微调")
+    st.caption("双击权重可直接修改，勾选行首并按 `Delete` 可删除标的。")
 
     edited_df = st.data_editor(
         st.session_state.portfolio_df,
@@ -403,6 +961,16 @@ with st.sidebar:
         key="portfolio_editor",
     )
 
+    # 处理“加入组合”按钮动作（保留用户在表格中的最新编辑）
+    if add_clicked and selected_catalog:
+        picked_code = selected_catalog.split(" | ")[0].strip()
+        st.session_state.portfolio_df = _upsert_portfolio_ticker(edited_df, picked_code, add_weight)
+        st.rerun()
+
+    if remote_add_clicked and remote_choice:
+        st.session_state.portfolio_df = _upsert_portfolio_ticker(edited_df, remote_choice, add_weight)
+        st.rerun()
+
     # 清洗用户编辑后的标的与权重
     cleaned_weights: Dict[str, float] = {}
     for _, row in edited_df.iterrows():
@@ -420,7 +988,7 @@ with st.sidebar:
         st.success("当前权重合计 100.0%")
 
     st.divider()
-    st.markdown("##### 2. 对比基准与回测区间")
+    st.markdown("##### 3. 对比基准与回测区间")
 
     bench_input = st.text_input(
         "对比基准代码（英文逗号分隔）",
@@ -447,7 +1015,7 @@ with st.sidebar:
     align_mode = "proxy" if align_choice.startswith("成立前") else "intersection"
 
     st.divider()
-    st.markdown("##### 3. 资金与调仓规则")
+    st.markdown("##### 4. 资金与调仓规则")
 
     initial_capital = st.number_input(
         "初始投入本金",
@@ -601,37 +1169,41 @@ with tab_equity:
     with c_opt2:
         use_log_scale = st.toggle("启用对数坐标 (Log Scale)", value=False)
 
-    fig_eq = go.Figure()
     eq_df = res["equity_df"]
+    x_dates = [d.strftime("%Y-%m-%d") for d in eq_df.index]
+    bench_colors = ["#059669", "#ea580c", "#64748b", "#0d9488"]
+    eq_traces: List[Dict[str, object]] = []
 
     # 组合主线
-    fig_eq.add_trace(
-        go.Scatter(
-            x=eq_df.index,
-            y=eq_df["自定义组合"],
-            name="自定义组合",
-            mode="lines",
-            line=dict(color="#1e3a8a", width=3.0),
-            hovertemplate="<b>自定义组合</b>: $%{y:,.0f}<extra></extra>",
-        )
+    eq_traces.append(
+        {
+            "type": "scatter",
+            "mode": "lines",
+            "name": "自定义组合",
+            "x": x_dates,
+            "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df["自定义组合"]],
+            "line": {"color": "#1e3a8a", "width": 3.0},
+            "hovertemplate": "<b>自定义组合</b>: $%{y:,.0f}<extra></extra>",
+        }
     )
 
     # 基准线
-    bench_colors = ["#059669", "#ea580c", "#64748b", "#0d9488"]
     for idx, b in enumerate(valid_benchmarks):
-        fig_eq.add_trace(
-            go.Scatter(
-                x=eq_df.index,
-                y=eq_df[b],
-                name=f"基准: {b}",
-                mode="lines",
-                line=dict(
-                    color=bench_colors[idx % len(bench_colors)],
-                    width=2.0,
-                    dash="dash" if idx == 0 else "solid",
-                ),
-                hovertemplate=f"<b>{b}</b>: $%{{y:,.0f}}<extra></extra>",
-            )
+        b_label = f"基准: {b}" + (f" ({TICKER_NAME_MAP[b]})" if b in TICKER_NAME_MAP else "")
+        eq_traces.append(
+            {
+                "type": "scatter",
+                "mode": "lines",
+                "name": b_label,
+                "x": x_dates,
+                "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df[b]],
+                "line": {
+                    "color": bench_colors[idx % len(bench_colors)],
+                    "width": 2.0,
+                    "dash": "dash" if idx == 0 else "solid",
+                },
+                "hovertemplate": f"<b>{b}</b>: $%{{y:,.0f}}<extra></extra>",
+            }
         )
 
     # 可选叠加单只标的
@@ -639,77 +1211,72 @@ with tab_equity:
         for idx, t in enumerate(valid_port_weights.keys()):
             if t in valid_benchmarks:
                 continue
-            fig_eq.add_trace(
-                go.Scatter(
-                    x=eq_df.index,
-                    y=eq_df[t],
-                    name=t,
-                    mode="lines",
-                    line=dict(color=PALETTE[(idx + 3) % len(PALETTE)], width=1.4),
-                    opacity=0.82,
-                    hovertemplate=f"<b>{t}</b>: $%{{y:,.0f}}<extra></extra>",
-                )
+            eq_traces.append(
+                {
+                    "type": "scatter",
+                    "mode": "lines",
+                    "name": t,
+                    "x": x_dates,
+                    "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df[t]],
+                    "line": {"color": PALETTE[(idx + 3) % len(PALETTE)], "width": 1.4},
+                    "opacity": 0.82,
+                    "hovertemplate": f"<b>{t}</b>: $%{{y:,.0f}}<extra></extra>",
+                }
             )
 
-    fig_eq.update_layout(
-        height=480,
-        hovermode="x unified",
-        template="plotly_white",
-        margin=dict(l=10, r=10, t=30, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        yaxis=dict(
-            title="资产总值 ($)",
-            type="log" if use_log_scale else "linear",
-            tickprefix="$",
-            tickformat=",.0f",
-        ),
-        xaxis=dict(title=""),
+    render_keyboard_zoom_chart(
+        traces=eq_traces,
+        y_title="资产总值 ($)",
+        y_prefix="$",
+        y_suffix="",
+        use_log_scale=use_log_scale,
+        height=520,
+        chart_id="equity_chart",
     )
-    st.plotly_chart(fig_eq, use_container_width=True)
 
 # --- Tab 2: 动态回撤曲线 ---
 with tab_dd:
-    fig_dd = go.Figure()
     dd_df = res["drawdown_df"]
-
-    fig_dd.add_trace(
-        go.Scatter(
-            x=dd_df.index,
-            y=dd_df["自定义组合"],
-            name="自定义组合",
-            mode="lines",
-            fill="tozeroy",
-            fillcolor="rgba(30, 58, 138, 0.12)",
-            line=dict(color="#1e3a8a", width=2.4),
-            hovertemplate="<b>自定义组合</b>: %{y:.2f}%<extra></extra>",
-        )
-    )
+    x_dd_dates = [d.strftime("%Y-%m-%d") for d in dd_df.index]
+    dd_traces: List[Dict[str, object]] = [
+        {
+            "type": "scatter",
+            "mode": "lines",
+            "name": "自定义组合",
+            "x": x_dd_dates,
+            "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df["自定义组合"]],
+            "fill": "tozeroy",
+            "fillcolor": "rgba(30, 58, 138, 0.12)",
+            "line": {"color": "#1e3a8a", "width": 2.4},
+            "hovertemplate": "<b>自定义组合</b>: %{y:.2f}%<extra></extra>",
+        }
+    ]
     for idx, b in enumerate(valid_benchmarks):
-        fig_dd.add_trace(
-            go.Scatter(
-                x=dd_df.index,
-                y=dd_df[b],
-                name=f"基准: {b}",
-                mode="lines",
-                line=dict(
-                    color=bench_colors[idx % len(bench_colors)],
-                    width=1.8,
-                    dash="dash" if idx == 0 else "solid",
-                ),
-                hovertemplate=f"<b>{b}</b>: %{{y:.2f}}%<extra></extra>",
-            )
+        dd_traces.append(
+            {
+                "type": "scatter",
+                "mode": "lines",
+                "name": f"基准: {b}",
+                "x": x_dd_dates,
+                "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df[b]],
+                "line": {
+                    "color": bench_colors[idx % len(bench_colors)],
+                    "width": 1.8,
+                    "dash": "dash" if idx == 0 else "solid",
+                },
+                "hovertemplate": f"<b>{b}</b>: %{{y:.2f}}%<extra></extra>",
+            }
         )
 
-    fig_dd.update_layout(
-        height=420,
-        hovermode="x unified",
-        template="plotly_white",
-        margin=dict(l=10, r=10, t=30, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        yaxis=dict(title="回撤幅度 (%)", ticksuffix="%", range=[min(dd_df.min().min() * 1.1, -5), 1]),
-        xaxis=dict(title=""),
+    render_keyboard_zoom_chart(
+        traces=dd_traces,
+        y_title="回撤幅度 (%)",
+        y_prefix="",
+        y_suffix="%",
+        use_log_scale=False,
+        height=460,
+        chart_id="drawdown_chart",
     )
-    st.plotly_chart(fig_dd, use_container_width=True)
 
 # --- Tab 3: 年度收益率与完整绩效表 ---
 with tab_annual:
