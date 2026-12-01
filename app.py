@@ -838,15 +838,15 @@ def render_keyboard_zoom_chart(
                 y1: 1,
                 line: {{ color: '#059669', width: 1.8, dash: 'dash' }}
               }});
-
-              // 顶部标注气泡
+              // 顶部标注气泡（回撤图曲线贴近顶部 0%，标注自动放到左下方空白区避免遮挡）
+              const isDrawdownChart = (cfg.ySuffix === '%');
               annotations.push({{
                 xref: 'x',
                 yref: 'paper',
                 x: marker.date,
-                y: 0.99,
+                y: isDrawdownChart ? 0.11 : 0.99,
                 xanchor: alignRight ? 'right' : 'left',
-                yanchor: 'top',
+                yanchor: isDrawdownChart ? 'bottom' : 'top',
                 xshift: alignRight ? -6 : 6,
                 text: marker.label,
                 showarrow: false,
@@ -1024,13 +1024,13 @@ def render_keyboard_zoom_chart(
             height: cfg.height,
             hovermode: 'x unified',
             template: 'plotly_white',
-            margin: {{ l: 82, r: 16, t: 82, b: 30 }},
+            margin: {{ l: 82, r: 16, t: 88, b: 30 }},
             shapes: shapes,
             annotations: annotations,
             legend: {{
               orientation: 'h',
               yanchor: 'bottom',
-              y: 1.14,
+              y: 1.16,
               xanchor: 'left',
               x: 0
             }},
@@ -1069,26 +1069,43 @@ def render_keyboard_zoom_chart(
             }}
           }};
 
-          Plotly.newPlot(gd, traces, layout, {{
-            responsive: true,
-            scrollZoom: true,
-            displaylogo: false,
-            modeBarButtonsToRemove: ['lasso2d', 'select2d']
-          }});
+          let hasPlotted = false;
+          function initPlotIfVisible() {{
+            if (gd.clientWidth <= 0) return;
+            if (!hasPlotted) {{
+              hasPlotted = true;
+              Plotly.newPlot(gd, traces, layout, {{
+                responsive: true,
+                scrollZoom: true,
+                displaylogo: false,
+                modeBarButtonsToRemove: ['lasso2d', 'select2d']
+              }}).then(() => {{
+                // 同步手动拖拽/滚轮/快捷按钮缩放后的区间，并自动按区间起点归一化与适配纵轴
+                gd.on('plotly_relayout', function(ev) {{
+                  if (isInternalUpdate) return;
+                  if (ev['xaxis.autorange'] === true) {{
+                    updateChartForRange(fullMin, fullMax, false);
+                    return;
+                  }}
+                  const r0 = ev['xaxis.range[0]'] || (ev['xaxis.range'] && ev['xaxis.range'][0]);
+                  const r1 = ev['xaxis.range[1]'] || (ev['xaxis.range'] && ev['xaxis.range'][1]);
+                  if (r0 && r1) {{
+                    updateChartForRange(new Date(r0).getTime(), new Date(r1).getTime(), false);
+                  }}
+                }});
+              }});
+            }} else {{
+              Plotly.Plots.resize(gd);
+            }}
+          }}
 
-          // 同步手动拖拽/滚轮/快捷按钮缩放后的区间，并自动按区间起点归一化与适配纵轴
-          gd.on('plotly_relayout', function(ev) {{
-            if (isInternalUpdate) return;
-            if (ev['xaxis.autorange'] === true) {{
-              updateChartForRange(fullMin, fullMax, false);
-              return;
-            }}
-            const r0 = ev['xaxis.range[0]'] || (ev['xaxis.range'] && ev['xaxis.range'][0]);
-            const r1 = ev['xaxis.range[1]'] || (ev['xaxis.range'] && ev['xaxis.range'][1]);
-            if (r0 && r1) {{
-              updateChartForRange(new Date(r0).getTime(), new Date(r1).getTime(), false);
-            }}
-          }});
+          // 若当前标签页可见则立即绘图；若处于隐藏标签页（如动态回撤），待切入获得真实宽度后再绘制，避免图例重叠
+          initPlotIfVisible();
+          if (typeof ResizeObserver !== 'undefined') {{
+            const ro = new ResizeObserver(() => initPlotIfVisible());
+            ro.observe(gd);
+          }}
+          window.addEventListener('resize', initPlotIfVisible);
 
           document.getElementById('btn-in').addEventListener('click', zoomIn);
           document.getElementById('btn-out').addEventListener('click', zoomOut);
@@ -1941,80 +1958,6 @@ with tab_dd:
         chart_id="drawdown_chart",
         common_real_marker=common_real_marker,
         rebase_on_zoom=False,
-    )
-
-    # 可选叠加单只标的
-    if show_constituents:
-        for idx, t in enumerate(valid_port_weights.keys()):
-            if t in valid_benchmarks:
-                continue
-            eq_traces.append(
-                {
-                    "type": "scatter",
-                    "mode": "lines",
-                    "name": t,
-                    "x": x_dates,
-                    "y": [round(float(v), 2) if pd.notna(v) else None for v in eq_df[t]],
-                    "line": {"color": PALETTE[(idx + 3) % len(PALETTE)], "width": 1.4},
-                    "opacity": 0.82,
-                    "hovertemplate": f"<b>{t}</b>: $%{{y:,.0f}}<extra></extra>",
-                }
-            )
-
-    render_keyboard_zoom_chart(
-        traces=eq_traces,
-        y_title="资产总值 ($)",
-        y_prefix="$",
-        y_suffix="",
-        use_log_scale=use_log_scale,
-        height=520,
-        chart_id="equity_chart",
-        common_real_marker=common_real_marker,
-    )
-
-# --- Tab 2: 动态回撤曲线 ---
-with tab_dd:
-    dd_df = res["drawdown_df"]
-    x_dd_dates = [d.strftime("%Y-%m-%d") for d in dd_df.index]
-    dd_traces: List[Dict[str, object]] = [
-        {
-            "type": "scatter",
-            "mode": "lines",
-            "name": "自定义组合",
-            "x": x_dd_dates,
-            "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df["自定义组合"]],
-            "fill": "tozeroy",
-            "fillcolor": "rgba(30, 58, 138, 0.12)",
-            "line": {"color": "#1e3a8a", "width": 2.4},
-            "hovertemplate": "<b>自定义组合</b>: %{y:.2f}%<extra></extra>",
-        }
-    ]
-    for idx, b in enumerate(valid_benchmarks):
-        dd_traces.append(
-            {
-                "type": "scatter",
-                "mode": "lines",
-                "name": f"基准: {b}",
-                "x": x_dd_dates,
-                "y": [round(float(v), 2) if pd.notna(v) else None for v in dd_df[b]],
-                "line": {
-                    "color": bench_colors[idx % len(bench_colors)],
-                    "width": 1.8,
-                    "dash": "dash" if idx == 0 else "solid",
-                },
-                "hovertemplate": f"<b>{b}</b>: %{{y:.2f}}%<extra></extra>",
-            }
-        )
-
-    render_keyboard_zoom_chart(
-        traces=dd_traces,
-        y_title="回撤幅度 (%)",
-        y_prefix="",
-        y_suffix="%",
-        use_log_scale=False,
-        height=460,
-        chart_id="drawdown_chart",
-        common_real_marker=common_real_marker,
     )
 
 # --- Tab 3: 年度收益率与完整绩效表 ---
