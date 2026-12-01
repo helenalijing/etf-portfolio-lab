@@ -13,8 +13,10 @@
 
 import datetime as dt
 import json
+import math
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Tuple
 
 import numpy as np
@@ -23,6 +25,13 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
+
+try:
+    from pypinyin import Style, lazy_pinyin
+
+    HAS_PYPINYIN = True
+except ImportError:
+    HAS_PYPINYIN = False
 
 # =============================================================================
 # 1. 页面基础配置与自定义金融风格样式
@@ -224,6 +233,176 @@ TICKER_NAME_MAP: Dict[str, str] = {code: name for code, name, _ in STOCK_CATALOG
 CATALOG_OPTIONS: List[str] = [
     f"{code} | {name} [{pinyin}]" for code, name, pinyin in STOCK_CATALOG
 ]
+
+
+def get_pinyin_initials(text: str) -> str:
+    """将中文证券简称转换为拼音首字母（如 '贵州茅台' -> 'gzmt'）。"""
+    if not text:
+        return ""
+    if HAS_PYPINYIN:
+        parts = lazy_pinyin(text, style=Style.FIRST_LETTER)
+        return "".join(ch for p in parts for ch in p if ch.isalnum()).lower()
+    return "".join(ch for ch in text if ch.isascii() and ch.isalnum()).lower()
+
+
+def _to_yahoo_a_ticker(code: str) -> str:
+    """将 6 位沪深证券代码转换为 Yahoo Finance 格式（.SS / .SZ）。"""
+    c = str(code).strip()
+    if len(c) != 6 or not c.isdigit():
+        return ""
+    if c.startswith(("5", "6", "9")):
+        return f"{c}.SS"
+    if c.startswith(("0", "1", "2", "3")):
+        return f"{c}.SZ"
+    return ""
+
+
+def _fetch_eastmoney_page(
+    fs: str,
+    page: int,
+    page_size: int,
+    fields: str,
+    host: str = "push2.eastmoney.com",
+) -> Tuple[int, List[Dict[str, object]]]:
+    """拉取东方财富 clist 单页数据。"""
+    params = urllib.parse.urlencode(
+        {
+            "pn": page,
+            "pz": page_size,
+            "po": 1,
+            "np": 1,
+            "fltt": 2,
+            "invt": 2,
+            "fid": "f12",
+            "fs": fs,
+            "fields": fields,
+        }
+    )
+    url = f"https://{host}/api/qt/clist/get?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://quote.eastmoney.com/",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    data = payload.get("data") or {}
+    total = int(data.get("total") or 0)
+    diff = data.get("diff") or []
+    return total, diff
+
+
+def _fetch_eastmoney_all(fs: str, fields: str) -> List[Dict[str, object]]:
+    """并发分页拉取东方财富全量列表（自动主备域名容错）。"""
+    hosts = ["push2.eastmoney.com", "82.push2.eastmoney.com"]
+    active_host = hosts[0]
+    total = 0
+    first_items: List[Dict[str, object]] = []
+
+    for h in hosts:
+        try:
+            total, first_items = _fetch_eastmoney_page(fs, 1, 100, fields, host=h)
+            if first_items:
+                active_host = h
+                break
+        except Exception:
+            continue
+
+    if not first_items:
+        return []
+
+    actual_pz = len(first_items)
+    total_pages = math.ceil(total / actual_pz) if actual_pz > 0 else 1
+    all_items = list(first_items)
+
+    if total_pages > 1:
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {
+                executor.submit(
+                    _fetch_eastmoney_page, fs, p, actual_pz, fields, active_host
+                ): p
+                for p in range(2, total_pages + 1)
+            }
+            for fut in as_completed(futures):
+                try:
+                    _, items = fut.result()
+                    if items:
+                        all_items.extend(items)
+                except Exception:
+                    continue
+
+    return all_items
+
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def load_full_ashare_catalog() -> Dict[str, object]:
+    """
+    实时拉取全量沪深 A 股 ETF 与当前 PE-TTM > 0 的全部沪深 A 股，
+    自动生成拼音首字母并缓存 12 小时。
+    """
+    etf_records: List[Tuple[str, str, str, str]] = []
+    stock_records: List[Tuple[str, str, str, str]] = []
+    seen_etf = set()
+    seen_stock = set()
+
+    # 1. 全量沪深 A 股 ETF
+    try:
+        raw_etfs = _fetch_eastmoney_all(
+            fs="b:MK0021,b:MK0022,b:MK0023,b:MK0024",
+            fields="f12,f14",
+        )
+        for item in raw_etfs:
+            code = str(item.get("f12", "")).strip()
+            name = str(item.get("f14", "")).strip()
+            yahoo_code = _to_yahoo_a_ticker(code)
+            if not yahoo_code or not name or yahoo_code in seen_etf:
+                continue
+            seen_etf.add(yahoo_code)
+            py = get_pinyin_initials(name)
+            label = f"{yahoo_code} | {name} [{py} {code}] · A股ETF"
+            etf_records.append((yahoo_code, name, py, label))
+    except Exception:
+        pass
+
+    # 2. 全量沪深 A 股（仅保留当前市盈率 TTM > 0 的股票）
+    try:
+        raw_stocks = _fetch_eastmoney_all(
+            fs="m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
+            fields="f12,f14,f115",
+        )
+        for item in raw_stocks:
+            code = str(item.get("f12", "")).strip()
+            name = str(item.get("f14", "")).strip()
+            pe_raw = item.get("f115")
+            yahoo_code = _to_yahoo_a_ticker(code)
+            if not yahoo_code or not name or yahoo_code in seen_stock:
+                continue
+            try:
+                pe_ttm = float(pe_raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(pe_ttm) or pe_ttm <= 0:
+                continue
+            seen_stock.add(yahoo_code)
+            py = get_pinyin_initials(name)
+            label = f"{yahoo_code} | {name} [{py} {code}] · PE-TTM:{pe_ttm:.1f}"
+            stock_records.append((yahoo_code, name, py, label))
+    except Exception:
+        pass
+
+    # 按代码排序，便于浏览
+    etf_records.sort(key=lambda x: x[0])
+    stock_records.sort(key=lambda x: x[0])
+
+    return {
+        "etfs": etf_records,
+        "stocks": stock_records,
+        "etf_count": len(etf_records),
+        "stock_count": len(stock_records),
+        "updated_at": dt.datetime.now().strftime("%H:%M"),
+    }
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -888,12 +1067,69 @@ with st.sidebar:
             st.rerun()
 
     st.markdown("##### 1. 搜索并添加标的（支持拼音首字母）")
+
+    with st.spinner("正在载入全A股ETF与正PE-TTM A股列表..."):
+        ashare_data = load_full_ashare_catalog()
+
+    # 构建全市场名称映射与分类下拉选项（去重并保留内置别名）
+    dynamic_name_map: Dict[str, str] = dict(TICKER_NAME_MAP)
+    for code, name, _, _ in ashare_data["etfs"]:
+        dynamic_name_map.setdefault(code, name)
+    for code, name, _, _ in ashare_data["stocks"]:
+        dynamic_name_map.setdefault(code, name)
+
+    global_only_options = [
+        f"{code} | {name} [{pinyin}]"
+        for code, name, pinyin in STOCK_CATALOG
+        if not code.endswith((".SS", ".SZ"))
+    ]
+    a_etf_options = [rec[3] for rec in ashare_data["etfs"]]
+    a_stock_options = [rec[3] for rec in ashare_data["stocks"]]
+
+    # 若实时拉取失败，回退至内置 A 股热门列表
+    if not a_etf_options and not a_stock_options:
+        all_options = CATALOG_OPTIONS
+        st.caption("⚠️ 全A股列表实时拉取受限，当前暂用内置热门字典（可点下方刷新重试）。")
+    else:
+        all_options = global_only_options + a_etf_options + a_stock_options
+        st.caption(
+            f"已载入：**A股ETF {ashare_data['etf_count']} 只** · "
+            f"**PE-TTM>0 A股 {ashare_data['stock_count']} 只** · "
+            f"**海外热门 {len(global_only_options)} 只**"
+        )
+
+    col_scope, col_ref = st.columns([3.2, 1])
+    with col_scope:
+        search_scope = st.selectbox(
+            "搜索范围筛选",
+            options=["全部市场", "A股 (PE-TTM > 0)", "全A股 ETF", "美股 / 港股 / 全球热门"],
+            index=0,
+            label_visibility="collapsed",
+        )
+    with col_ref:
+        if st.button("🔄", help="重新拉取最新全A股ETF与PE-TTM>0股票列表", use_container_width=True):
+            load_full_ashare_catalog.clear()
+            st.rerun()
+
+    if search_scope == "A股 (PE-TTM > 0)":
+        active_options = a_stock_options if a_stock_options else [
+            opt for opt in CATALOG_OPTIONS if ".SS" in opt or ".SZ" in opt
+        ]
+    elif search_scope == "全A股 ETF":
+        active_options = a_etf_options if a_etf_options else [
+            opt for opt in CATALOG_OPTIONS if "ETF" in opt and (".SS" in opt or ".SZ" in opt)
+        ]
+    elif search_scope == "美股 / 港股 / 全球热门":
+        active_options = global_only_options
+    else:
+        active_options = all_options
+
     selected_catalog = st.selectbox(
         "下拉搜索（输入代码 / 中文 / 拼音首字母）",
-        options=CATALOG_OPTIONS,
+        options=active_options,
         index=None,
-        placeholder="如输入 gzmt / txkg / bp500 / cyb / NVDA ...",
-        help="支持按代码、中文名或拼音首字母即时模糊筛选，选中后点击下方按钮加入组合。",
+        placeholder="如输入 gzmt / ndsd / 510300 / kczz / NVDA ...",
+        help="支持按 6 位代码、中文名称或拼音首字母即时筛选；A股个股已自动过滤为当前 PE-TTM > 0。",
     )
     col_add_w, col_add_btn = st.columns([1, 1.3])
     with col_add_w:
@@ -1189,7 +1425,7 @@ with tab_equity:
 
     # 基准线
     for idx, b in enumerate(valid_benchmarks):
-        b_label = f"基准: {b}" + (f" ({TICKER_NAME_MAP[b]})" if b in TICKER_NAME_MAP else "")
+        b_label = f"基准: {b}" + (f" ({dynamic_name_map[b]})" if b in dynamic_name_map else "")
         eq_traces.append(
             {
                 "type": "scatter",
