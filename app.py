@@ -35,6 +35,507 @@ except ImportError:
     HAS_PYPINYIN = False
 
 # =============================================================================
+# 1. 页面基础配置与精细化 UI 样式
+# =============================================================================
+st.set_page_config(
+    page_title="全球股票 / ETF 组合实时回测看板",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+      /* 顶部留出空间，避免被 Streamlit 悬浮工具栏遮挡 */
+      .block-container {
+        padding-top: 3.6rem !important;
+        padding-bottom: 2.2rem !important;
+      }
+      /* 精致紧凑的顶部标题栏与署名徽章 */
+      .app-header {
+        padding-bottom: 0.55rem;
+        margin-bottom: 0.75rem;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .app-header-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .app-title {
+        font-size: 1.38rem;
+        font-weight: 700;
+        color: #0f172a;
+        letter-spacing: -0.015em;
+        line-height: 1.3;
+        margin: 0;
+      }
+      .author-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+        border: 1px solid #fcd34d;
+        color: #92400e;
+        font-size: 0.76rem;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        box-shadow: 0 1px 2px rgba(180, 83, 9, 0.08);
+      }
+      .author-badge-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #f59e0b;
+        display: inline-block;
+      }
+      .app-subtitle {
+        font-size: 0.74rem;
+        color: #64748b;
+        margin: 0.28rem 0 0 0;
+        line-height: 1.45;
+      }
+      /* 蓝色回测说明框：收窄内边距并同步缩小字号 */
+      [data-testid="stAlert"] {
+        padding: 0.58rem 0.88rem !important;
+        border-radius: 10px !important;
+      }
+      [data-testid="stAlert"] p {
+        font-size: 0.80rem !important;
+        line-height: 1.55 !important;
+      }
+      [data-testid="stAlert"] code {
+        font-size: 0.76rem !important;
+        padding: 0.08rem 0.32rem !important;
+      }
+      /* KPI 指标卡片：自适应字号并彻底关闭省略号截断 */
+      [data-testid="stMetric"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 0.75rem 0.85rem !important;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      }
+      [data-testid="stMetricLabel"] p {
+        font-size: 0.78rem !important;
+        color: #64748b !important;
+      }
+      [data-testid="stMetricValue"] {
+        font-size: clamp(1.15rem, 1.65vw, 1.55rem) !important;
+        line-height: 1.25 !important;
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+      }
+      [data-testid="stMetricValue"] > div {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+      }
+      [data-testid="stMetricDelta"] {
+        font-size: 0.76rem !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# =============================================================================
+# 2. 经典组合预设与全球热门标的字典（支持拼音首字母即时检索）
+# =============================================================================
+PRESETS: Dict[str, List[Dict[str, object]]] = {
+    "四合一美股 ETF (SPMO/MOAT/IWY/SCHD)": [
+        {"代码": "SPMO", "权重(%)": 25.0},
+        {"代码": "MOAT", "权重(%)": 25.0},
+        {"代码": "IWY", "权重(%)": 25.0},
+        {"代码": "SCHD", "权重(%)": 25.0},
+    ],
+    "美股科技龙头 (QQQ/NVDA/MSFT/AAPL)": [
+        {"代码": "QQQ", "权重(%)": 40.0},
+        {"代码": "NVDA", "权重(%)": 20.0},
+        {"代码": "MSFT", "权重(%)": 20.0},
+        {"代码": "AAPL", "权重(%)": 20.0},
+    ],
+    "经典股债平衡 60/40 (SPY/TLT)": [
+        {"代码": "SPY", "权重(%)": 60.0},
+        {"代码": "TLT", "权重(%)": 40.0},
+    ],
+    "全球多元防御 (SPY/GLD/510300.SS/0700.HK)": [
+        {"代码": "SPY", "权重(%)": 35.0},
+        {"代码": "GLD", "权重(%)": 25.0},
+        {"代码": "510300.SS", "权重(%)": 20.0},
+        {"代码": "0700.HK", "权重(%)": 20.0},
+    ],
+}
+
+# 内置热门标的：(Yahoo代码, 中文简称, 拼音首字母与别名)
+STOCK_CATALOG: List[Tuple[str, str, str]] = [
+    # 美股核心 ETF
+    ("SPY", "标普500 ETF (SPDR)", "bp500 biaopu"),
+    ("VOO", "标普500 ETF (Vanguard)", "bp500 voo"),
+    ("QQQ", "纳斯达克100 ETF", "nsdk100 nqz qqq"),
+    ("QQQM", "纳斯达克100 迷你ETF", "nsdk100 qqqm"),
+    ("SPMO", "标普500动量 ETF", "bpdl spmo"),
+    ("MOAT", "宽护城河 ETF", "khch moat"),
+    ("IWY", "罗素200超大盘成长 ETF", "ls200cz iwy"),
+    ("SCHD", "嘉信美股红利 ETF", "jxhl schd"),
+    ("VTI", "全美股市总指数 ETF", "qmgs vti"),
+    ("VUG", "美股大盘成长 ETF", "dpcz vug"),
+    ("VTV", "美股大盘价值 ETF", "dpjz vtv"),
+    ("IWM", "罗素2000小盘股 ETF", "ls2000 iwm"),
+    ("SMH", "半导体行业 ETF", "bdt smh"),
+    ("SOXX", "费城半导体 ETF", "fcbdt soxx"),
+    ("XLK", "标普科技板块 ETF", "kj xlk"),
+    ("XLF", "标普金融板块 ETF", "jr xlf"),
+    ("XLV", "标普医疗保健 ETF", "yl xlv"),
+    ("XLE", "标普能源板块 ETF", "ny xle"),
+    ("GLD", "黄金现货 ETF", "hj gld"),
+    ("IAU", "安硕黄金 ETF", "hj iau"),
+    ("SLV", "白银现货 ETF", "by slv"),
+    ("TLT", "20年期以上美债 ETF", "mz tlt"),
+    ("SHY", "1-3年短期美债 ETF", "dqmz shy"),
+    ("BND", "美国总债券市场 ETF", "zq bnd"),
+    ("JEPI", "摩根大通备兑收益 ETF", "jepi"),
+    ("JEPQ", "纳指备兑收益 ETF", "jepq"),
+    ("TQQQ", "三倍做多纳指100", "sbzd tqqq"),
+    ("UPRO", "三倍做多标普500", "sbzd upro"),
+    ("KWEB", "中国海外互联网 ETF", "zghl kweb"),
+    ("FXI", "中国大盘股 ETF", "zgdp fxi"),
+    ("ASHR", "沪深300美股 ETF", "hs300 ashr"),
+    ("EWJ", "日本股市 ETF", "rb ewj"),
+    ("INDA", "印度股市 ETF", "yd inda"),
+    # 美股热门个股
+    ("NVDA", "英伟达 NVIDIA", "ywd nvda"),
+    ("AAPL", "苹果 Apple", "pg aapl"),
+    ("MSFT", "微软 Microsoft", "wr msft"),
+    ("GOOGL", "谷歌 Alphabet", "gg googl"),
+    ("AMZN", "亚马逊 Amazon", "ymx amzn"),
+    ("META", "Meta 脸书", "meta ls"),
+    ("TSLA", "特斯拉 Tesla", "tsl tsla"),
+    ("TSM", "台积电 TSMC", "tjd tsm"),
+    ("AVGO", "博通 Broadcom", "bt avgo"),
+    ("BRK-B", "伯克希尔哈撒韦 B", "bkxe brk"),
+    ("LLY", "礼来制药", "ll lly"),
+    ("JPM", "摩根大通", "mgdt jpm"),
+    ("V", "维萨 Visa", "ws visa"),
+    ("COST", "好市多 Costco", "hsd cost"),
+    ("NFLX", "奈飞 Netflix", "nf nflx"),
+    ("AMD", "超威半导体 AMD", "cw amd"),
+    ("PLTR", "Palantir 帕兰提尔", "pltr"),
+    ("PDD", "拼多多", "pdd"),
+    ("BABA", "阿里巴巴 (美股)", "albb baba"),
+    # 港股与港股 ETF
+    ("0700.HK", "腾讯控股", "txkg 0700"),
+    ("9988.HK", "阿里巴巴-W", "albb 9988"),
+    ("3690.HK", "美团-W", "mt 3690"),
+    ("1810.HK", "小米集团-W", "xmjt 1810"),
+    ("9999.HK", "网易-S", "wy 9999"),
+    ("9618.HK", "京东集团-SW", "jdjt 9618"),
+    ("1211.HK", "比亚迪股份", "byd 1211"),
+    ("0941.HK", "中国移动", "zgyd 0941"),
+    ("0883.HK", "中国海洋石油", "zghy 0883"),
+    ("0981.HK", "中芯国际", "zxgj 0981"),
+    ("2800.HK", "盈富基金 (恒指ETF)", "yfjj 2800"),
+    ("3033.HK", "南方恒生科技 ETF", "hskj 3033"),
+    # 新加坡 & 加密货币
+    ("D05.SI", "星展银行 DBS", "xzyh d05"),
+    ("ES3.SI", "海峡时报指数 ETF", "hxsb es3"),
+    ("BTC-USD", "比特币 Bitcoin", "btb btc"),
+    ("ETH-USD", "以太坊 Ethereum", "ytf eth"),
+    # 热门 A 股 ETF 与龙头（兜底）
+    ("510300.SS", "沪深300ETF", "hs300etf 510300"),
+    ("510500.SS", "中证500ETF", "zz500etf 510500"),
+    ("510050.SS", "上证50ETF", "sz50etf 510050"),
+    ("588000.SS", "科创50ETF", "kc50etf 588000"),
+    ("589000.SS", "科创综指ETF", "kczzetf 589000"),
+    ("159915.SZ", "创业板ETF", "cybetf 159915"),
+    ("510880.SS", "红利ETF", "hletf 510880"),
+    ("512890.SS", "红利低波ETF", "hldbetf 512890"),
+    ("513100.SS", "纳指ETF", "nzetf 513100"),
+    ("513500.SS", "标普500ETF", "bp500etf 513500"),
+    ("518880.SS", "黄金ETF", "hjetf 518880"),
+    ("512480.SS", "半导体ETF", "bdtetf 512480"),
+    ("600519.SS", "贵州茅台", "gzmt 600519"),
+    ("300750.SZ", "宁德时代", "ndsd 300750"),
+    ("601318.SS", "中国平安", "zgpa 601318"),
+    ("600036.SS", "招商银行", "zsyh 600036"),
+    ("600900.SS", "长江电力", "cjdl 600900"),
+    ("002594.SZ", "比亚迪", "byd 002594"),
+    ("601899.SS", "紫金矿业", "zjky 601899"),
+    ("600938.SS", "中国海油", "zghy 600938"),
+]
+
+TICKER_NAME_MAP: Dict[str, str] = {code: name for code, name, _ in STOCK_CATALOG}
+CATALOG_OPTIONS: List[str] = [f"{code} | {name} [{py}]" for code, name, py in STOCK_CATALOG]
+
+
+def _to_yahoo_a_ticker(raw_code: str) -> str:
+    """将 6 位 A 股或场内 ETF 代码转为 Yahoo Finance 代码（.SS / .SZ）。"""
+    c = str(raw_code).strip().upper()
+    if c.endswith((".SS", ".SZ")):
+        return c
+    if len(c) == 6 and c.isdigit():
+        if c.startswith(("5", "6", "9")):
+            return f"{c}.SS"
+        if c.startswith(("0", "1", "2", "3")):
+            return f"{c}.SZ"
+    return ""
+
+
+def _to_pinyin_initials(text: str) -> str:
+    """将中文名称转换为小写拼音首字母（如 贵州茅台 -> gzmt）。"""
+    if not text:
+        return ""
+    if HAS_PYPINYIN:
+        try:
+            initials = "".join(lazy_pinyin(text, style=Style.FIRST_LETTER))
+            return "".join(ch.lower() for ch in initials if ch.isalnum())
+        except Exception:
+            pass
+    return "".join(ch.lower() for ch in text if ch.isalnum())
+
+
+def _fetch_sina_node_page(node: str, page: int, num: int = 100) -> List[Dict[str, object]]:
+    """拉取新浪财经行情中心单页数据。"""
+    params = urllib.parse.urlencode(
+        {
+            "page": page,
+            "num": num,
+            "sort": "symbol",
+            "asc": 1,
+            "node": node,
+            "_s_r_a": "page",
+        }
+    )
+    url = f"https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://vip.stock.finance.sina.com.cn/mkt/",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+    data = json.loads(raw)
+    return data if isinstance(data, list) else []
+
+
+def _fetch_sina_node_all(node: str, max_pages: int = 65, num: int = 100) -> List[Dict[str, object]]:
+    """并发分页拉取新浪财经某个板块的全部标的列表。"""
+    # 先探查第 1 页是否畅通
+    first_page = _fetch_sina_node_page(node, 1, num=num)
+    if not first_page:
+        return []
+    results = list(first_page)
+    if len(first_page) < num:
+        return results
+
+    # 批量并发拉取后续页，遇到连续空页自动停止
+    batch_size = 8
+    cur_page = 2
+    while cur_page <= max_pages:
+        pages_batch = list(range(cur_page, min(cur_page + batch_size, max_pages + 1)))
+        batch_rows: Dict[int, List[Dict[str, object]]] = {}
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            fut_map = {ex.submit(_fetch_sina_node_page, node, p, num): p for p in pages_batch}
+            for fut in as_completed(fut_map):
+                p = fut_map[fut]
+                try:
+                    batch_rows[p] = fut.result()
+                except Exception:
+                    batch_rows[p] = []
+
+        hit_end = False
+        for p in pages_batch:
+            rows = batch_rows.get(p, [])
+            if not rows:
+                hit_end = True
+                break
+            results.extend(rows)
+            if len(rows) < num:
+                hit_end = True
+                break
+        if hit_end:
+            break
+        cur_page += batch_size
+
+    return results
+
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def load_full_ashare_catalog() -> Dict[str, object]:
+    """
+    三层容错拉取全量 A 股 ETF 与 PE-TTM > 0 的全部 A 股：
+    1) 若仓库存在 ashare_catalog.json 则直接秒读；
+    2) 实时调用新浪财经全市场接口（对海外云服务器最友好）；
+    3) 兜底降速调用东方财富接口。
+    """
+    etf_records: List[Tuple[str, str, str, str]] = []
+    stock_records: List[Tuple[str, str, str, str]] = []
+    source_name = ""
+
+    # 1. 本地仓库缓存通道
+    local_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ashare_catalog.json")
+    if os.path.exists(local_path):
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("etfs") or cached.get("stocks"):
+                return {
+                    "etfs": [tuple(x) for x in cached.get("etfs", [])],
+                    "stocks": [tuple(x) for x in cached.get("stocks", [])],
+                    "etf_count": len(cached.get("etfs", [])),
+                    "stock_count": len(cached.get("stocks", [])),
+                    "source": "仓库本地缓存",
+                }
+        except Exception:
+            pass
+
+    # 2. 新浪财经全市场接口
+    try:
+        sina_etfs = _fetch_sina_node_all("etf_hq_fund", max_pages=25, num=100)
+        seen_etf = set()
+        for row in sina_etfs:
+            code6 = str(row.get("code", "")).strip()
+            if not code6:
+                sym = str(row.get("symbol", "")).strip()
+                code6 = sym[2:] if len(sym) == 8 else sym
+            name = str(row.get("name", "")).strip()
+            y_code = _to_yahoo_a_ticker(code6)
+            if not y_code or not name or y_code in seen_etf:
+                continue
+            seen_etf.add(y_code)
+            py = _to_pinyin_initials(name)
+            label = f"{y_code} | {name} [{py} {code6}]"
+            etf_records.append((y_code, name, py, label))
+
+        sina_stocks = _fetch_sina_node_all("hs_a", max_pages=65, num=100)
+        seen_stk = set()
+        for row in sina_stocks:
+            code6 = str(row.get("code", "")).strip()
+            name = str(row.get("name", "")).strip()
+            per_raw = row.get("per")
+            y_code = _to_yahoo_a_ticker(code6)
+            if not y_code or not name or y_code in seen_stk:
+                continue
+            try:
+                pe_val = float(per_raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(pe_val) or pe_val <= 0:
+                continue
+            seen_stk.add(y_code)
+            py = _to_pinyin_initials(name)
+            label = f"{y_code} | {name} [{py} {code6}] · PE-TTM:{pe_val:.1f}"
+            stock_records.append((y_code, name, py, label))
+
+        if etf_records or stock_records:
+            source_name = "新浪财经"
+    except Exception:
+        etf_records, stock_records = [], []
+
+    # 3. 东方财富兜底
+    if not etf_records and not stock_records:
+        try:
+            def _fetch_em_clist(fs_expr: str, fields: str) -> List[Dict[str, object]]:
+                url = (
+                    "https://82.push2.eastmoney.com/api/qt/clist/get?"
+                    + urllib.parse.urlencode(
+                        {
+                            "pn": 1,
+                            "pz": 6000,
+                            "po": 1,
+                            "np": 1,
+                            "fltt": 2,
+                            "invt": 2,
+                            "fid": "f3",
+                            "fs": fs_expr,
+                            "fields": fields,
+                        }
+                    )
+                )
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                return (payload.get("data") or {}).get("diff") or []
+
+            for row in _fetch_em_clist("b:MK0021,b:MK0022,b:MK0023,b:MK0024", "f12,f14"):
+                code6 = str(row.get("f12", "")).strip()
+                name = str(row.get("f14", "")).strip()
+                y_code = _to_yahoo_a_ticker(code6)
+                if y_code and name:
+                    py = _to_pinyin_initials(name)
+                    etf_records.append((y_code, name, py, f"{y_code} | {name} [{py} {code6}]"))
+
+            for row in _fetch_em_clist("m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23", "f12,f14,f9"):
+                code6 = str(row.get("f12", "")).strip()
+                name = str(row.get("f14", "")).strip()
+                pe_raw = row.get("f9")
+                y_code = _to_yahoo_a_ticker(code6)
+                if not y_code or not name:
+                    continue
+                try:
+                    pe_val = float(pe_raw)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(pe_val) and pe_val > 0:
+                    py = _to_pinyin_initials(name)
+                    stock_records.append(
+                        (y_code, name, py, f"{y_code} | {name} [{py} {code6}] · PE-TTM:{pe_val:.1f}")
+                    )
+
+            if etf_records or stock_records:
+                source_name = "东方财富"
+        except Exception:
+            pass
+
+    return {
+        "etfs": etf_records,
+        "stocks": stock_records,
+        "etf_count": len(etf_records),
+        "stock_count": len(stock_records),
+        "source": source_name or "内置字典",
+    }
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_yahoo_symbols(query: str) -> List[Tuple[str, str]]:
+    """联网调用 Yahoo Finance 搜索全球任意冷门代码/ETF。"""
+    q = query.strip()
+    if not q:
+        return []
+    try:
+        url = (
+            "https://query2.finance.yahoo.com/v1/finance/search?"
+            + urllib.parse.urlencode({"q": q, "quotesCount": 12, "newsCount": 0})
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        hits: List[Tuple[str, str]] = []
+        for item in payload.get("quotes", []):
+            sym = str(item.get("symbol", "")).strip()
+            short_name = str(item.get("shortname") or item.get("longname") or "").strip()
+            exch = str(item.get("exchDisp") or item.get("exchange") or "").strip()
+            if sym:
+                lbl = f"{sym} | {short_name}" + (f" ({exch})" if exch else "")
+                hits.append((sym, lbl))
+        return hits
+    except Exception:
+        return []
+
+# =============================================================================
 # 2.8 国家队季度持仓数据引擎（全量600+组合：汇金/证金/社保各组合/养老金各组合/大基金/国新/诚通）
 # =============================================================================
 # 备用快照字段：(机构大类, 国家队名称, A股名称, 6位代码, 持仓股数(股), 本季度新增持仓股数(股), 备用参考价(元))
