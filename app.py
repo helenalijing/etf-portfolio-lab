@@ -495,7 +495,6 @@ def load_full_ashare_catalog() -> Dict[str, object]:
     3) 自动回退至东方财富多域名接口；
     自动生成拼音首字母并缓存 12 小时。
     """
-    # 0. 优先读取本地/仓库静态缓存文件（若用户配置了 GitHub Actions 或手动上传）
     local_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ashare_catalog.json")
     if os.path.exists(local_path):
         try:
@@ -653,6 +652,336 @@ def search_yahoo_symbols(query: str) -> List[Tuple[str, str]]:
         return results
     except Exception:
         return []
+
+
+# =============================================================================
+# 2.8 国家队季度持仓数据引擎（含汇金/证金/社保/基本养老保险基金/国家集成电路基金/国新/诚通）
+# =============================================================================
+# 字段：(国家队名称, A股名称, 6位代码, 持仓股数(股), 本季度新增持仓股数(股), 备用参考价(元))
+NATIONAL_TEAM_SNAPSHOT: List[Tuple[str, str, str, int, int, float]] = [
+    ("中央汇金投资", "工商银行", "601398", 123717852951, 0, 6.45),
+    ("中央汇金投资", "农业银行", "601288", 140087446351, 0, 5.12),
+    ("中央汇金投资", "中国银行", "601988", 188461533607, 0, 5.28),
+    ("中央汇金投资", "建设银行", "601939", 142786497462, 0, 8.35),
+    ("中央汇金投资", "新华保险", "601336", 977530534, 0, 48.20),
+    ("中央汇金投资", "中金公司", "601995", 1936155680, 0, 34.60),
+    ("中央汇金投资", "申万宏源", "000166", 5020606527, 0, 5.35),
+    ("中央汇金投资", "光大银行", "601818", 11565941000, 0, 3.68),
+    ("中央汇金资产", "贵州茅台", "600519", 10787300, 320000, 1520.00),
+    ("中央汇金资产", "中国平安", "601318", 470302252, 18500000, 54.80),
+    ("中央汇金资产", "招商银行", "600036", 285610400, 12400000, 38.90),
+    ("中央汇金资产", "长江电力", "600900", 342180500, 21000000, 28.60),
+    ("中央汇金资产", "美的集团", "000333", 86420100, 6800000, 72.40),
+    ("中央汇金资产", "五粮液", "000858", 39285600, 2450000, 146.50),
+    ("中央汇金资产", "中国神华", "601088", 112640000, 5200000, 41.20),
+    ("中央汇金资产", "紫金矿业", "601899", 215800000, 16500000, 16.80),
+    ("中央汇金资产", "伊利股份", "600887", 108450000, 0, 28.90),
+    ("中央汇金资产", "海康威视", "002415", 64820000, -4200000, 31.40),
+    ("中国证券金融", "中国平安", "601318", 547459258, 0, 54.80),
+    ("中国证券金融", "招商银行", "600036", 754109888, 0, 38.90),
+    ("中国证券金融", "兴业银行", "601166", 622460900, 0, 19.20),
+    ("中国证券金融", "中信证券", "600030", 394825100, 0, 29.80),
+    ("中国证券金融", "交通银行", "601328", 1875420600, 0, 7.42),
+    ("中国证券金融", "中国建筑", "601668", 1254680000, 0, 5.95),
+    ("中国证券金融", "贵州茅台", "600519", 8039500, 0, 1520.00),
+    ("中国证券金融", "格力电器", "000651", 168420000, 0, 44.60),
+    ("全国社保基金", "宁德时代", "300750", 24680000, 4850000, 268.00),
+    ("全国社保基金", "紫金矿业", "601899", 368500000, 42000000, 16.80),
+    ("全国社保基金", "中国海油", "600938", 128400000, 19600000, 27.50),
+    ("全国社保基金", "中国移动", "600941", 48200000, 6400000, 108.50),
+    ("全国社保基金", "迈瑞医疗", "300760", 14250000, 1850000, 262.00),
+    ("全国社保基金", "恒瑞医药", "600276", 76400000, 9200000, 49.60),
+    ("全国社保基金", "万华化学", "600309", 45200000, -6500000, 76.20),
+    ("全国社保基金", "三一重工", "600031", 132600000, 24000000, 18.40),
+    # --- 基本养老保险基金（各组合重仓） ---
+    ("基本养老保险基金", "卫星化学", "002648", 52800000, 18400000, 18.90),
+    ("基本养老保险基金", "蓝晓科技", "300487", 24600000, 4200000, 52.40),
+    ("基本养老保险基金", "春风动力", "603129", 8450000, 1650000, 158.00),
+    ("基本养老保险基金", "传音控股", "688036", 14200000, 2800000, 98.50),
+    ("基本养老保险基金", "热景生物", "688068", 4850000, 3100000, 82.60),
+    ("基本养老保险基金", "鼎通科技", "688668", 6920000, 4500000, 56.80),
+    ("基本养老保险基金", "海油工程", "600583", 118500000, 34200000, 5.85),
+    ("基本养老保险基金", "正泰电器", "601877", 41200000, 6800000, 23.40),
+    # --- 国家集成电路产业投资基金（大基金一期 & 二期） ---
+    ("国家集成电路基金(一期)", "沪硅产业", "688126", 413000000, 0, 23.40),
+    ("国家集成电路基金(一期)", "拓荆科技", "688072", 46590000, 0, 185.00),
+    ("国家集成电路基金(一期)", "北方华创", "002371", 26850000, 0, 398.00),
+    ("国家集成电路基金(一期)", "长电科技", "600584", 174200000, -12500000, 38.60),
+    ("国家集成电路基金(一期)", "通富微电", "002156", 118600000, -8400000, 27.80),
+    ("国家集成电路基金(一期)", "芯原股份", "688521", 26300000, -494700, 108.00),
+    ("国家集成电路基金(一期)", "燕东微", "688172", 57840000, -2438000, 21.50),
+    ("国家集成电路基金(二期)", "中芯国际", "688981", 127200000, 0, 96.40),
+    ("国家集成电路基金(二期)", "华润微", "688396", 64800000, 0, 52.30),
+    ("国家集成电路基金(二期)", "华虹公司", "688347", 20060000, 0, 45.80),
+    ("国家集成电路基金(二期)", "士兰微", "600460", 96500000, 0, 26.90),
+    ("国家集成电路基金(二期)", "雅克科技", "002409", 24600000, 0, 64.20),
+    # --- 国新投资 & 诚通金控 ---
+    ("国新投资", "中国神华", "601088", 92400000, 18200000, 41.20),
+    ("国新投资", "中国石油", "601857", 315000000, 56000000, 8.65),
+    ("国新投资", "中国石化", "600028", 284000000, 32000000, 6.42),
+    ("国新投资", "中国移动", "600941", 32800000, 8500000, 108.50),
+    ("国新投资", "长江电力", "600900", 168500000, 26500000, 28.60),
+    ("诚通金控", "保利发展", "600048", 142000000, -18000000, 9.85),
+    ("诚通金控", "中国太保", "601601", 88600000, 11200000, 34.80),
+]
+
+
+def _to_sina_a_symbol(code: str) -> str:
+    """将 6 位 A 股代码转为新浪实时行情代码（sh/sz）。"""
+    c = str(code).strip().split(".")[0]
+    if len(c) != 6 or not c.isdigit():
+        return ""
+    return f"sh{c}" if c.startswith(("5", "6", "9")) else f"sz{c}"
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_latest_ashare_close_prices(codes: Tuple[str, ...]) -> Tuple[Dict[str, float], str]:
+    """
+    批量拉取 A 股最新收盘价（元）：
+    1) 优先调用新浪财经批量接口（单次 HTTP 请求，极速且对海外云端友好）；
+    2) 缺失部分自动回退至 Yahoo Finance 近期收盘价。
+    """
+    unique_codes = list(dict.fromkeys(str(c).strip().split(".")[0] for c in codes if str(c).strip()))
+    prices: Dict[str, float] = {}
+    sources: List[str] = []
+
+    if not unique_codes:
+        return prices, "无"
+
+    # 1. 新浪批量行情接口（每批最多 60 只）
+    try:
+        sina_hits = 0
+        for i in range(0, len(unique_codes), 60):
+            batch = unique_codes[i : i + 60]
+            sym_list = [_to_sina_a_symbol(c) for c in batch if _to_sina_a_symbol(c)]
+            if not sym_list:
+                continue
+            url = "https://hq.sinajs.cn/list=" + ",".join(sym_list)
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Referer": "https://finance.sina.com.cn/",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                text = resp.read().decode("gb18030", errors="ignore")
+            for line in text.splitlines():
+                if '="' not in line:
+                    continue
+                left, right = line.split('="', 1)
+                raw_sym = left.split("hq_str_")[-1].strip()
+                code6 = raw_sym[2:] if len(raw_sym) == 8 else raw_sym
+                fields = right.rstrip('";').split(",")
+                if len(fields) >= 4:
+                    try:
+                        cur_px = float(fields[3])
+                        prev_px = float(fields[2])
+                        px = cur_px if cur_px > 0 else prev_px
+                        if px > 0:
+                            prices[code6] = px
+                            sina_hits += 1
+                    except ValueError:
+                        continue
+        if sina_hits > 0:
+            sources.append("新浪财经实时收盘价")
+    except Exception:
+        pass
+
+    # 2. 对新浪未命中的标的，使用 Yahoo Finance 补齐
+    missing = [c for c in unique_codes if c not in prices]
+    if missing:
+        yahoo_map = {_to_yahoo_a_ticker(c): c for c in missing if _to_yahoo_a_ticker(c)}
+        if yahoo_map:
+            try:
+                raw = yf.download(
+                    tickers=list(yahoo_map.keys()),
+                    period="7d",
+                    auto_adjust=False,
+                    progress=False,
+                    threads=True,
+                )
+                if raw is not None and not raw.empty:
+                    close_df = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
+                    if not isinstance(raw.columns, pd.MultiIndex):
+                        close_df.columns = [list(yahoo_map.keys())[0]]
+                    yf_hits = 0
+                    for y_sym, code6 in yahoo_map.items():
+                        if y_sym in close_df.columns:
+                            s = close_df[y_sym].dropna()
+                            if not s.empty and float(s.iloc[-1]) > 0:
+                                prices[code6] = float(s.iloc[-1])
+                                yf_hits += 1
+                    if yf_hits > 0:
+                        sources.append("Yahoo Finance")
+            except Exception:
+                pass
+
+    return prices, " + ".join(sources) if sources else "参考收盘价"
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_national_team_quarterly_holdings() -> Tuple[pd.DataFrame, str, str]:
+    """
+    加载国家队最新季度持仓：
+    1) 优先尝试东方财富数据中心公开季报接口（十大流通股东含汇金/证金/社保/基本养老保险基金/国家集成电路基金/国新/诚通）；
+    2) 若海外云服务器访问受限，无缝回退至内置最新季度国家队核心重仓快照；
+    3) 统一拉取最新收盘价，动态计算 最新市值(股数×收盘价) 与 本季度新增市值。
+    """
+    records: List[Dict[str, object]] = []
+    report_period = "最新季报快照"
+    holding_source = "内置国家队季报重仓库"
+
+    # 尝试实时拉取东方财富最新季报十大流通股东中的国家队记录
+    try:
+        filter_expr = (
+            '(HOLDER_NAME like "%中央汇金%" or HOLDER_NAME like "%中国证券金融%" '
+            'or HOLDER_NAME like "%社保基金%" or HOLDER_NAME like "%基本养老保险基金%" '
+            'or HOLDER_NAME like "%国家集成电路产业投资基金%" '
+            'or HOLDER_NAME like "%国新投资%" or HOLDER_NAME like "%诚通金控%")'
+        )
+        params = urllib.parse.urlencode(
+            {
+                "reportName": "RPT_F10_EH_FREEHOLDERS",
+                "columns": "SECURITY_CODE,SECURITY_NAME_ABBR,HOLDER_NAME,HOLD_NUM,HOLD_NUM_CHANGE,END_DATE",
+                "pageSize": 250,
+                "pageNumber": 1,
+                "sortColumns": "END_DATE,HOLD_NUM",
+                "sortTypes": "-1,-1",
+                "filter": filter_expr,
+            }
+        )
+        url = f"https://datacenter-web.eastmoney.com/api/data/v1/get?{params}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": "https://data.eastmoney.com/",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = (payload.get("result") or {}).get("data") or []
+        if rows:
+            latest_end = str(rows[0].get("END_DATE", ""))[:10]
+            seen_pair = set()
+            for r in rows:
+                end_d = str(r.get("END_DATE", ""))[:10]
+                if latest_end and end_d != latest_end:
+                    continue
+                code = str(r.get("SECURITY_CODE", "")).strip()
+                name = str(r.get("SECURITY_NAME_ABBR", "")).strip()
+                holder = str(r.get("HOLDER_NAME", "")).strip()
+                hold_num = r.get("HOLD_NUM")
+                chg_raw = r.get("HOLD_NUM_CHANGE")
+                if not code or not name or not holder or hold_num is None:
+                    continue
+
+                # 归一化国家队简称（同一机构下多只养老金/社保组合按股票合并统计）
+                if "中央汇金投资" in holder:
+                    nt_short = "中央汇金投资"
+                elif "中央汇金资产" in holder:
+                    nt_short = "中央汇金资产"
+                elif "汇金" in holder:
+                    nt_short = "中央汇金"
+                elif "证券金融" in holder:
+                    nt_short = "中国证券金融"
+                elif "基本养老保险基金" in holder or "养老保险基金" in holder:
+                    nt_short = "基本养老保险基金"
+                elif "社保基金" in holder:
+                    nt_short = "全国社保基金"
+                elif "国家集成电路产业投资基金二期" in holder:
+                    nt_short = "国家集成电路基金(二期)"
+                elif "国家集成电路产业投资基金三期" in holder:
+                    nt_short = "国家集成电路基金(三期)"
+                elif "国家集成电路产业投资基金" in holder:
+                    nt_short = "国家集成电路基金(一期)"
+                elif "国新投资" in holder:
+                    nt_short = "国新投资"
+                elif "诚通" in holder:
+                    nt_short = "诚通金控"
+                else:
+                    nt_short = holder[:14]
+
+                try:
+                    shares = float(hold_num)
+                except (TypeError, ValueError):
+                    continue
+                if chg_raw in (None, "", "不变"):
+                    chg_shares = 0.0
+                elif chg_raw == "新进":
+                    chg_shares = shares
+                else:
+                    try:
+                        chg_shares = float(chg_raw)
+                    except (TypeError, ValueError):
+                        chg_shares = 0.0
+
+                pair_key = (nt_short, code)
+                if pair_key in seen_pair:
+                    # 同一大类机构（如基本养老保险基金多个组合）持有同一只个股时累加股数
+                    for existing in records:
+                        if existing["国家队名称"] == nt_short and existing["代码"] == code:
+                            existing["持仓股数_股"] += shares
+                            existing["本季度新增股数_股"] += chg_shares
+                            break
+                    continue
+
+                seen_pair.add(pair_key)
+                records.append(
+                    {
+                        "国家队名称": nt_short,
+                        "A股名称": name,
+                        "代码": code,
+                        "持仓股数_股": shares,
+                        "本季度新增股数_股": chg_shares,
+                        "参考价": 0.0,
+                    }
+                )
+            if len(records) >= 10:
+                report_period = latest_end or report_period
+                holding_source = "东方财富公开季报"
+            else:
+                records = []
+    except Exception:
+        records = []
+
+    # 若实时季报受限，使用内置国家队核心重仓快照
+    if not records:
+        for nt_name, stock_name, code, shares, chg_shares, ref_px in NATIONAL_TEAM_SNAPSHOT:
+            records.append(
+                {
+                    "国家队名称": nt_name,
+                    "A股名称": stock_name,
+                    "代码": code,
+                    "持仓股数_股": float(shares),
+                    "本季度新增股数_股": float(chg_shares),
+                    "参考价": float(ref_px),
+                }
+            )
+
+    df = pd.DataFrame(records)
+    live_prices, price_source = fetch_latest_ashare_close_prices(tuple(df["代码"].tolist()))
+
+    df["最新收盘价(元)"] = df.apply(
+        lambda r: round(live_prices.get(r["代码"], r["参考价"]), 2), axis=1
+    )
+    df["持仓股数(万股)"] = (df["持仓股数_股"] / 1e4).round(2)
+    df["最新市值(亿元)"] = ((df["持仓股数_股"] * df["最新收盘价(元)"]) / 1e8).round(2)
+    df["本季度新增持仓股数(万股)"] = (df["本季度新增股数_股"] / 1e4).round(2)
+    df["本季度新增市值(亿元)"] = ((df["本季度新增股数_股"] * df["最新收盘价(元)"]) / 1e8).round(2)
+
+    out_cols = [
+        "国家队名称",
+        "A股名称",
+        "代码",
+        "持仓股数(万股)",
+        "最新收盘价(元)",
+        "最新市值(亿元)",
+        "本季度新增持仓股数(万股)",
+        "本季度新增市值(亿元)",
+    ]
+    return df[out_cols], report_period, f"{holding_source} · 行情：{price_source}"
 
 
 def render_keyboard_zoom_chart(
@@ -983,7 +1312,6 @@ def render_keyboard_zoom_chart(
           function zoomIn() {{
             const span = curEnd - curStart;
             const newSpan = Math.max(MIN_SPAN, span * 0.72);
-            // 像股票软件一样锚定右侧最新日期向内放大
             applyRange(curEnd - newSpan, curEnd);
           }}
 
@@ -1080,7 +1408,6 @@ def render_keyboard_zoom_chart(
                 displaylogo: false,
                 modeBarButtonsToRemove: ['lasso2d', 'select2d']
               }}).then(() => {{
-                // 同步手动拖拽/滚轮/快捷按钮缩放后的区间，并自动按区间起点归一化与适配纵轴
                 gd.on('plotly_relayout', function(ev) {{
                   if (isInternalUpdate) return;
                   if (ev['xaxis.autorange'] === true) {{
@@ -1099,7 +1426,6 @@ def render_keyboard_zoom_chart(
             }}
           }}
 
-          // 若当前标签页可见则立即绘图；若处于隐藏标签页（如动态回撤），待切入获得真实宽度后再绘制，避免图例重叠
           initPlotIfVisible();
           if (typeof ResizeObserver !== 'undefined') {{
             const ro = new ResizeObserver(() => initPlotIfVisible());
@@ -1116,7 +1442,6 @@ def render_keyboard_zoom_chart(
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {{
               return;
             }}
-            // 仅当本图表在父页面中可见时响应（避免隐藏 Tab 抢占快捷键）
             if (window.frameElement && window.frameElement.offsetParent === null) {{
               return;
             }}
@@ -1139,7 +1464,6 @@ def render_keyboard_zoom_chart(
 
           window.addEventListener('keydown', handleKeyDown);
 
-          // 同步监听父页面按键，用户无需先点击图表内部即可直接按 ↑/↓ 缩放
           try {{
             const parentDoc = window.parent.document;
             const keyName = '__plotlyZoomHandler_' + cfg.chartId;
@@ -1149,7 +1473,6 @@ def render_keyboard_zoom_chart(
             window.parent[keyName] = handleKeyDown;
             parentDoc.addEventListener('keydown', handleKeyDown);
           }} catch (err) {{
-            // 跨域受限时仍可通过点击图表后使用键盘缩放
           }}
         }})();
       </script>
@@ -1176,7 +1499,6 @@ def fetch_adjusted_prices(
     if not unique_tickers:
         return pd.DataFrame(), []
 
-    # 往前多取 10 天缓冲，确保周线重采样首期有前值
     query_start = start_date - dt.timedelta(days=10)
     query_end = end_date + dt.timedelta(days=2)
 
@@ -1195,7 +1517,6 @@ def fetch_adjusted_prices(
     if raw is None or raw.empty:
         return pd.DataFrame(), unique_tickers
 
-    # 兼容 yfinance 单标的与多标的返回的不同列结构
     if isinstance(raw.columns, pd.MultiIndex):
         if "Close" in raw.columns.get_level_values(0):
             prices = raw["Close"].copy()
@@ -1208,13 +1529,11 @@ def fetch_adjusted_prices(
         prices = raw[[col_name]].copy()
         prices.columns = [unique_tickers[0]]
 
-    # 去除时区信息并统一日期索引
     if getattr(prices.index, "tz", None) is not None:
         prices.index = prices.index.tz_localize(None)
     prices.index = pd.to_datetime(prices.index)
     prices = prices.sort_index()
 
-    # 检查哪些代码完全缺失
     missing_tickers = []
     valid_cols = []
     for t in unique_tickers:
@@ -1276,7 +1595,6 @@ def run_portfolio_backtest(
     port_tickers = list(port_weights.keys())
     all_tickers = list(dict.fromkeys(port_tickers + benchmarks))
 
-    # 1. 重采样（周线 W-FRI 或 日线）
     if sample_freq == "W":
         df_px = prices_raw[all_tickers].resample("W-FRI").last()
         periods_per_year = 52.0
@@ -1284,22 +1602,18 @@ def run_portfolio_backtest(
         df_px = prices_raw[all_tickers].copy()
         periods_per_year = 252.0
 
-    # 仅对各标的“上市之后”的休市/节假日做前向填充；上市前严格保持 NaN，避免跨市场休市误触发基准替代
     for col in all_tickers:
         first_px_idx = df_px[col].first_valid_index()
         if first_px_idx is not None:
             df_px.loc[first_px_idx:, col] = df_px.loc[first_px_idx:, col].ffill()
 
-    # 计算单期收益率（fill_method=None 兼容 Pandas 2.x/3.x，不跨上市前填充）
     rets = df_px.pct_change(fill_method=None)
 
-    # 按用户选定的起止日期切片
     rets = rets.loc[
         (rets.index >= pd.Timestamp(start_date))
         & (rets.index <= pd.Timestamp(end_date))
     ].copy()
 
-    # 记录各标的在区间内的真实首日
     first_valid_dates = {}
     port_first_ts: Dict[str, pd.Timestamp] = {}
     for t in all_tickers:
@@ -1312,12 +1626,10 @@ def run_portfolio_backtest(
         else:
             first_valid_dates[t] = "无数据"
 
-    # 2. 处理缺失历史（成立前对齐方式：严格只替换未上市的单个标的，已上市标的保留自身真实收益）
     primary_bench = benchmarks[0] if benchmarks else None
     proxy_notes: List[str] = []
 
     if align_mode == "proxy" and primary_bench is not None and primary_bench in rets.columns:
-        # 先以主基准的有效区间为基准时间轴
         rets = rets[rets[primary_bench].notna()].copy()
         for t in all_tickers:
             if t == primary_bench:
@@ -1335,10 +1647,8 @@ def run_portfolio_backtest(
                     proxy_notes.append(
                         f"仅 **{t}**（占 **{port_weights[t]*100:.1f}%** 仓位）在 `{first_valid_dates[t]}` 上市前共 {missing_count} 期由 **{primary_bench}** 替代"
                     )
-            # 上市后极个别缺失以 0% 兜底，绝不替换为基准
             rets[t] = rets[t].fillna(0.0)
     else:
-        # 严格共同上市日对齐：仅保留所有选中标的均有数据的日期
         rets = rets.dropna(subset=all_tickers).copy()
 
     if len(rets) < 2:
@@ -1347,7 +1657,6 @@ def run_portfolio_backtest(
     dates = rets.index
     n = len(dates)
 
-    # 计算组合内所有成分标的的共同上市日（100% 真实数据起点）
     common_real_ts = max(port_first_ts.values()) if port_first_ts else dates[0]
     if common_real_ts < dates[0]:
         common_real_ts = dates[0]
@@ -1357,7 +1666,6 @@ def run_portfolio_backtest(
     ]
     has_proxy_before = (align_mode == "proxy") and (common_real_ts > dates[0])
 
-    # 3. 模拟组合再平衡净值演进
     rebal_flags = get_rebalance_flags(dates, rebalance_freq)
     sleeves = {t: initial_capital * port_weights[t] for t in port_tickers}
 
@@ -1381,7 +1689,6 @@ def run_portfolio_backtest(
         port_rets[i] = (new_total / prev_val) - 1.0
         prev_val = new_total
 
-    # 4. 构造净值与收益率汇总表
     equity_df = pd.DataFrame(index=dates)
     ret_df = pd.DataFrame(index=dates)
 
@@ -1393,7 +1700,6 @@ def run_portfolio_backtest(
         equity_df[t] = initial_capital * np.cumprod(1.0 + r_arr)
         ret_df[t] = r_arr
 
-    # 5. 计算回撤曲线与核心风控绩效指标
     drawdown_df = pd.DataFrame(index=dates)
     metrics: Dict[str, Dict[str, float]] = {}
 
@@ -1403,7 +1709,6 @@ def run_portfolio_backtest(
         eq = equity_df[col].to_numpy(dtype=float)
         r_series = ret_df[col].to_numpy(dtype=float)
 
-        # 加上期初本金计算峰值，确保第一期下跌也能准确反映回撤
         eq_with_start = np.concatenate(([initial_capital], eq))
         running_peak = np.maximum.accumulate(eq_with_start)[1:]
         dd = (eq / running_peak - 1.0) * 100.0
@@ -1427,12 +1732,10 @@ def run_portfolio_backtest(
             "calmar": calmar,
         }
 
-    # 6. 计算自然年度收益率明细
     annual_df = (1.0 + ret_df).groupby(ret_df.index.year).prod() - 1.0
     annual_df = annual_df * 100.0
     annual_df.index = annual_df.index.astype(str)
 
-    # 7. 计算成分标的相关系数矩阵
     corr_df = ret_df[port_tickers].corr() if len(port_tickers) >= 2 else pd.DataFrame()
 
     return {
@@ -1479,7 +1782,6 @@ def _upsert_portfolio_ticker(base_df: pd.DataFrame, ticker: str, weight: float) 
 with st.sidebar:
     st.title("⚙️ 组合回测配置")
 
-    # 快捷预设
     selected_preset = st.selectbox(
         "快速载入经典组合模板",
         options=["（自定义编辑）"] + list(PRESETS.keys()),
@@ -1495,7 +1797,6 @@ with st.sidebar:
     with st.spinner("正在载入全A股ETF与正PE-TTM A股列表..."):
         ashare_data = load_full_ashare_catalog()
 
-    # 构建全市场名称映射与分类下拉选项（去重并保留内置别名）
     dynamic_name_map: Dict[str, str] = dict(TICKER_NAME_MAP)
     for code, name, _, _ in ashare_data["etfs"]:
         dynamic_name_map.setdefault(code, name)
@@ -1510,7 +1811,6 @@ with st.sidebar:
     a_etf_options = [rec[3] for rec in ashare_data["etfs"]]
     a_stock_options = [rec[3] for rec in ashare_data["stocks"]]
 
-    # 若实时拉取失败，回退至内置 A 股热门列表
     if not a_etf_options and not a_stock_options:
         all_options = CATALOG_OPTIONS
         st.caption("⚠️ 海外云端拉取受限，暂用内置字典（下方可直接输 6 位 A 股代码添加）。")
@@ -1568,7 +1868,6 @@ with st.sidebar:
     with col_add_btn:
         add_clicked = st.button("➕ 加入组合", use_container_width=True, disabled=selected_catalog is None)
 
-    # 全球冷门标的联网搜索兜底
     with st.expander("🔍 没找到？联网搜索或直输 6 位 A 股代码"):
         remote_q = st.text_input(
             "输入代码或英文名（支持直输 6 位 A 股代码）",
@@ -1626,7 +1925,6 @@ with st.sidebar:
         key="portfolio_editor",
     )
 
-    # 处理“加入组合”按钮动作（保留用户在表格中的最新编辑）
     if add_clicked and selected_catalog:
         picked_code = selected_catalog.split(" | ")[0].strip()
         st.session_state.portfolio_df = _upsert_portfolio_ticker(edited_df, picked_code, add_weight)
@@ -1636,7 +1934,6 @@ with st.sidebar:
         st.session_state.portfolio_df = _upsert_portfolio_ticker(edited_df, remote_choice, add_weight)
         st.rerun()
 
-    # 清洗用户编辑后的标的与权重
     cleaned_weights: Dict[str, float] = {}
     for _, row in edited_df.iterrows():
         raw_ticker = str(row.get("代码", "")).strip().upper()
@@ -1742,7 +2039,6 @@ if missing_tickers:
         "（提示：港股需加 `.HK`，上交所加 `.SS`，深交所加 `.SZ`）"
     )
 
-# 过滤掉无效标的并重新归一化
 valid_port_weights = {t: w for t, w in norm_weights.items() if t in prices_df.columns}
 valid_benchmarks = [b for b in benchmarks if b in prices_df.columns]
 
@@ -1791,7 +2087,6 @@ if res["proxy_notes"]:
     info_msg += "\n\n**成立前替代说明：** " + "；".join(res["proxy_notes"]) + "（其余已上市标的均严格按自身真实走势计算）。"
 st.info(info_msg)
 
-# 构造走势图上的“共同上市日”坐标标注配置
 if has_proxy_before:
     marker_label = (
         f"<b>📍 共同上市日（右侧全真实数据）</b><br>"
@@ -1806,7 +2101,6 @@ common_real_marker = {
     "hasProxyBefore": has_proxy_before,
 }
 
-# 核心 KPI 指标卡片（对比第一基准）
 port_m = res["metrics"]["自定义组合"]
 bench_m = res["metrics"][valid_benchmarks[0]] if valid_benchmarks else None
 b_name = valid_benchmarks[0] if valid_benchmarks else ""
@@ -1829,7 +2123,7 @@ with c5:
     st.metric("夏普比率 (Sharpe)", f"{port_m['sharpe']:.2f}", delta=delta_sh)
 
 # =============================================================================
-# 8. 可视化交互图表区（4 个标签页）
+# 8. 可视化交互图表区（5 个标签页）
 # =============================================================================
 PALETTE = [
     "#1e3a8a", "#10b981", "#f97316", "#d97706", "#7c3aed",
@@ -1837,8 +2131,14 @@ PALETTE = [
 ]
 bench_colors = ["#10b981", "#f97316", "#64748b", "#0ea5e9"]
 
-tab_eq, tab_dd, tab_annual, tab_struct = st.tabs(
-    ["📈 累计净值走势", "📉 动态回撤曲线", "📊 年度收益与明细", "🧩 仓位与相关性分析"]
+tab_eq, tab_dd, tab_annual, tab_struct, tab_nt = st.tabs(
+    [
+        "📈 累计净值走势",
+        "📉 动态回撤曲线",
+        "📊 年度收益与明细",
+        "🧩 仓位与相关性分析",
+        "🏛️ 国家队季度持仓",
+    ]
 )
 
 # --- Tab 1: 累计净值走势图 ---
@@ -1864,7 +2164,6 @@ with tab_eq:
         }
     ]
 
-    # 基准线
     for idx, b in enumerate(valid_benchmarks):
         b_label = f"基准: {b}" + (f" ({dynamic_name_map[b]})" if b in dynamic_name_map else "")
         eq_traces.append(
@@ -1883,7 +2182,6 @@ with tab_eq:
             }
         )
 
-    # 可选叠加单只标的
     if show_constituents:
         for idx, t in enumerate(valid_port_weights.keys()):
             if t in valid_benchmarks:
@@ -2063,6 +2361,175 @@ with tab_struct:
             st.plotly_chart(fig_corr, use_container_width=True)
         else:
             st.info("组合包含 2 个及以上标的时将显示相关性热力图。")
+
+# --- Tab 5: 国家队季度持仓表格 ---
+with tab_nt:
+    col_nt_hdr, col_nt_btn = st.columns([4.5, 1])
+    with col_nt_hdr:
+        st.markdown("##### 🏛️ 国家队季度重仓 A 股持仓明细")
+    with col_nt_btn:
+        if st.button("🔄 刷新最新收盘价", key="refresh_nt_prices", use_container_width=True):
+            fetch_latest_ashare_close_prices.clear()
+            load_national_team_quarterly_holdings.clear()
+            st.rerun()
+
+    with st.spinner("正在加载国家队季度持仓并同步最新 A 股收盘价..."):
+        nt_df, nt_period, nt_source = load_national_team_quarterly_holdings()
+
+    with st.expander("📤 可选：导入自定义国家队季报 CSV（自动拉取最新收盘价并重算市值）"):
+        st.caption("CSV 需包含列：`国家队名称`、`A股名称`、`代码`、`持仓股数`（单位：股）、`本季度新增持仓股数`（单位：股）。")
+        uploaded_nt = st.file_uploader("上传国家队持仓 CSV", type=["csv"], key="nt_csv_upload")
+        if uploaded_nt is not None:
+            try:
+                user_nt = pd.read_csv(uploaded_nt, dtype={"代码": str})
+                required_cols = {"国家队名称", "A股名称", "代码", "持仓股数", "本季度新增持仓股数"}
+                if required_cols.issubset(set(user_nt.columns)):
+                    user_nt["代码"] = user_nt["代码"].astype(str).str.strip().str.zfill(6)
+                    u_prices, u_src = fetch_latest_ashare_close_prices(tuple(user_nt["代码"].tolist()))
+                    user_nt["持仓股数"] = pd.to_numeric(user_nt["持仓股数"], errors="coerce").fillna(0.0)
+                    user_nt["本季度新增持仓股数"] = pd.to_numeric(user_nt["本季度新增持仓股数"], errors="coerce").fillna(0.0)
+                    user_nt["最新收盘价(元)"] = user_nt["代码"].map(lambda c: round(u_prices.get(c, 0.0), 2))
+                    user_nt["持仓股数(万股)"] = (user_nt["持仓股数"] / 1e4).round(2)
+                    user_nt["最新市值(亿元)"] = ((user_nt["持仓股数"] * user_nt["最新收盘价(元)"]) / 1e8).round(2)
+                    user_nt["本季度新增持仓股数(万股)"] = (user_nt["本季度新增持仓股数"] / 1e4).round(2)
+                    user_nt["本季度新增市值(亿元)"] = ((user_nt["本季度新增持仓股数"] * user_nt["最新收盘价(元)"]) / 1e8).round(2)
+                    nt_df = user_nt[
+                        [
+                            "国家队名称",
+                            "A股名称",
+                            "代码",
+                            "持仓股数(万股)",
+                            "最新收盘价(元)",
+                            "最新市值(亿元)",
+                            "本季度新增持仓股数(万股)",
+                            "本季度新增市值(亿元)",
+                        ]
+                    ]
+                    nt_source = f"用户导入 CSV · 行情：{u_src}"
+                    st.success(f"已成功载入 {len(nt_df)} 条自定义国家队持仓记录！")
+                else:
+                    st.error(f"CSV 缺少必要列：{', '.join(required_cols - set(user_nt.columns))}")
+            except Exception as exc:
+                st.error(f"解析 CSV 失败：{exc}")
+
+    st.caption(
+        f"报告期：**{nt_period}** | 数据来源：**{nt_source}** | "
+        "公式：`最新市值 = 持仓股数 × 最新收盘价`、`本季度新增市值 = 本季度新增持仓股数 × 最新收盘价`（支持下方排序及点击表头排序）"
+    )
+
+    f_col1, f_col2, f_col3, f_col4 = st.columns([1.4, 1.2, 1.6, 1.4])
+    with f_col1:
+        nt_entities = ["全部国家队"] + sorted(nt_df["国家队名称"].unique().tolist())
+        selected_nt = st.selectbox("按国家队筛选", options=nt_entities, index=0, key="nt_entity_filter")
+    with f_col2:
+        change_filter = st.selectbox(
+            "按本季度变动筛选",
+            options=["全部持仓", "本季度增持 / 新进 (>0)", "本季度减持 (<0)", "持仓不变 (=0)"],
+            index=0,
+            key="nt_change_filter",
+        )
+    with f_col3:
+        sort_option = st.selectbox(
+            "排序方式（最新市值 / 新增市值）",
+            options=[
+                "最新市值：从高到低 ↓",
+                "最新市值：从低到高 ↑",
+                "本季度新增市值：从高到低 ↓",
+                "本季度新增市值：从低到高 ↑",
+                "持仓股数：从高到低 ↓",
+            ],
+            index=0,
+            key="nt_sort_option",
+        )
+    with f_col4:
+        nt_keyword = st.text_input(
+            "搜索 A 股名称 / 代码",
+            placeholder="如 沪硅 / 卫星 / 601318",
+            key="nt_keyword_search",
+        )
+
+    filtered_nt = nt_df.copy()
+    if selected_nt != "全部国家队":
+        filtered_nt = filtered_nt[filtered_nt["国家队名称"] == selected_nt]
+    if change_filter == "本季度增持 / 新进 (>0)":
+        filtered_nt = filtered_nt[filtered_nt["本季度新增持仓股数(万股)"] > 0]
+    elif change_filter == "本季度减持 (<0)":
+        filtered_nt = filtered_nt[filtered_nt["本季度新增持仓股数(万股)"] < 0]
+    elif change_filter == "持仓不变 (=0)":
+        filtered_nt = filtered_nt[filtered_nt["本季度新增持仓股数(万股)"] == 0]
+
+    if nt_keyword.strip():
+        kw = nt_keyword.strip().upper()
+        filtered_nt = filtered_nt[
+            filtered_nt["A股名称"].astype(str).str.upper().str.contains(kw, na=False)
+            | filtered_nt["代码"].astype(str).str.upper().str.contains(kw, na=False)
+        ]
+
+    sort_map = {
+        "最新市值：从高到低 ↓": ("最新市值(亿元)", False),
+        "最新市值：从低到高 ↑": ("最新市值(亿元)", True),
+        "本季度新增市值：从高到低 ↓": ("本季度新增市值(亿元)", False),
+        "本季度新增市值：从低到高 ↑": ("本季度新增市值(亿元)", True),
+        "持仓股数：从高到低 ↓": ("持仓股数(万股)", False),
+    }
+    sort_col, sort_asc = sort_map[sort_option]
+    filtered_nt = filtered_nt.sort_values(by=sort_col, ascending=sort_asc).reset_index(drop=True)
+
+    m_nt1, m_nt2, m_nt3, m_nt4 = st.columns(4)
+    total_mv = float(filtered_nt["最新市值(亿元)"].sum()) if not filtered_nt.empty else 0.0
+    total_new_mv = float(filtered_nt["本季度新增市值(亿元)"].sum()) if not filtered_nt.empty else 0.0
+    inc_cnt = int((filtered_nt["本季度新增持仓股数(万股)"] > 0).sum()) if not filtered_nt.empty else 0
+    with m_nt1:
+        st.metric("当前展示持仓记录", f"{len(filtered_nt)} 条")
+    with m_nt2:
+        st.metric("合计最新持仓市值", f"¥{total_mv:,.2f} 亿")
+    with m_nt3:
+        st.metric("本季度净新增市值", f"{total_new_mv:+,.2f} 亿")
+    with m_nt4:
+        st.metric("本季度增持/新进笔数", f"{inc_cnt} 笔")
+
+    st.dataframe(
+        filtered_nt,
+        use_container_width=True,
+        hide_index=True,
+        height=480,
+        column_config={
+            "国家队名称": st.column_config.TextColumn("国家队名称", width="medium"),
+            "A股名称": st.column_config.TextColumn("A股名称", width="small"),
+            "代码": st.column_config.TextColumn("代码", width="small"),
+            "持仓股数(万股)": st.column_config.NumberColumn(
+                "持仓股数 (万股)",
+                format="%,.2f",
+            ),
+            "最新收盘价(元)": st.column_config.NumberColumn(
+                "最新收盘价 (元)",
+                format="¥%.2f",
+            ),
+            "最新市值(亿元)": st.column_config.NumberColumn(
+                "最新市值 (亿元)",
+                help="计算公式：持仓股数 × 最新收盘价",
+                format="%,.2f",
+            ),
+            "本季度新增持仓股数(万股)": st.column_config.NumberColumn(
+                "本季度新增股数 (万股)",
+                format="%+,.2f",
+            ),
+            "本季度新增市值(亿元)": st.column_config.NumberColumn(
+                "本季度新增市值 (亿元)",
+                help="计算公式：本季度新增持仓股数 × 最新收盘价",
+                format="%+,.2f",
+            ),
+        },
+    )
+
+    nt_csv_bytes = filtered_nt.to_csv(index=False).encode("utf-8-sig")
+    st.download_button(
+        label="⬇️ 导出国家队季度持仓明细 (CSV)",
+        data=nt_csv_bytes,
+        file_name=f"national_team_holdings_{dt.date.today().strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+        key="download_nt_csv",
+    )
 
 st.caption(
     "免责声明：行情数据来源于 Yahoo Finance 复权收盘价，历史回测业绩不代表未来收益；未计入交易佣金、滑点及跨境股息预扣税。"
